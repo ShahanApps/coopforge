@@ -193,11 +193,11 @@ fun ActorEditorScreen(
 
     if (isExpanded) {
         Row(
-            modifier = modifier.fillMaxSize().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            viewport(Modifier.weight(1.1f).fillMaxSize())
-            inspector(Modifier.weight(1.15f).fillMaxSize().background(StudioSlate, RoundedCornerShape(16.dp)).border(1.dp, StudioBorder, RoundedCornerShape(16.dp)))
+            viewport(Modifier.weight(0.95f).fillMaxSize())
+            inspector(Modifier.weight(1.2f).fillMaxSize().background(StudioSlate, RoundedCornerShape(16.dp)).border(1.dp, StudioBorder, RoundedCornerShape(16.dp)))
         }
     } else {
         Column(modifier = modifier.fillMaxSize()) {

@@ -126,10 +126,10 @@ fun LevelEditorScreen(
 
     if (isExpanded) {
         Row(
-            modifier = modifier.fillMaxSize().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            viewport(Modifier.weight(1.25f).fillMaxSize())
+            viewport(Modifier.weight(1.15f).fillMaxSize())
             inspector(Modifier.weight(1f).fillMaxSize().background(StudioSlate, RoundedCornerShape(16.dp)).border(1.dp, StudioBorder, RoundedCornerShape(16.dp)))
         }
     } else {

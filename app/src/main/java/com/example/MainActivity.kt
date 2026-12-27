@@ -13,12 +13,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -39,6 +43,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -193,46 +198,84 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
             .fillMaxSize()
             .background(StudioObsidian)
     ) {
-        val isExpanded = maxWidth >= 840.dp
+        val isHorizontal = maxWidth >= 560.dp || maxWidth > maxHeight
+
+        val railColors = NavigationRailItemDefaults.colors(
+            selectedIconColor = StudioCyan,
+            selectedTextColor = StudioCyan,
+            indicatorColor = StudioCyanContainer,
+            unselectedIconColor = StudioTextSecondary,
+            unselectedTextColor = StudioTextSecondary
+        )
+        val barColors = NavigationBarItemDefaults.colors(
+            selectedIconColor = StudioCyan,
+            selectedTextColor = StudioCyan,
+            indicatorColor = StudioCyanContainer
+        )
+        val onEditorTabClick: () -> Unit = {
+            if (activeProject != null) {
+                viewModel.setDestination(StudioDestination.EDITOR)
+            } else if (projects.isNotEmpty()) {
+                viewModel.openProject(projects.first())
+            } else {
+                viewModel.setShowNewDialog(true)
+            }
+        }
 
         Row(modifier = Modifier.fillMaxSize()) {
-            if (isExpanded) {
+            if (isHorizontal) {
                 NavigationRail(
                     containerColor = StudioSlate,
                     contentColor = StudioCyan,
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    modifier = Modifier
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)
+                        )
+                        .width(68.dp)
                 ) {
+                    Spacer(Modifier.weight(1f))
                     NavigationRailItem(
                         selected = destination == StudioDestination.HUB,
                         onClick = { viewModel.setDestination(StudioDestination.HUB) },
-                        icon = { Icon(Icons.Rounded.Home, contentDescription = "Hub") },
-                        label = { Text("Projects") }
+                        icon = { Icon(Icons.Rounded.Home, contentDescription = "Projects") },
+                        label = { Text("Projects", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_hub")
                     )
                     NavigationRailItem(
                         selected = destination == StudioDestination.EDITOR,
-                        enabled = activeProject != null,
-                        onClick = { if (activeProject != null) viewModel.setDestination(StudioDestination.EDITOR) },
-                        icon = { Icon(Icons.Rounded.ViewInAr, contentDescription = "Editor") },
-                        label = { Text("Editor") }
+                        onClick = onEditorTabClick,
+                        icon = { Icon(Icons.Rounded.ViewInAr, contentDescription = "Studio Editor") },
+                        label = { Text("Editor", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_editor")
                     )
                     NavigationRailItem(
                         selected = destination == StudioDestination.SETTINGS,
                         onClick = { viewModel.setDestination(StudioDestination.SETTINGS) },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings") }
+                        label = { Text("Settings", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_settings")
                     )
+                    Spacer(Modifier.weight(1f))
                 }
             }
 
             Scaffold(
                 modifier = Modifier.weight(1f).fillMaxSize(),
                 containerColor = StudioObsidian,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                contentWindowInsets = if (isHorizontal) {
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
+                } else {
+                    WindowInsets.safeDrawing
+                },
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     if (destination == StudioDestination.EDITOR && activeProject != null) {
                         val p = activeProject!!
                         TopAppBar(
+                            expandedHeight = if (isHorizontal) 48.dp else 64.dp,
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = StudioSlate,
                                 titleContentColor = StudioTextPrimary
@@ -246,7 +289,12 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                 }
                             },
                             title = {
-                                Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    p.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = if (isHorizontal) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
+                                )
                             },
                             actions = {
                                 IconButton(onClick = { viewModel.undo() }) {
@@ -274,7 +322,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                     }
                 },
                 floatingActionButton = {
-                    if (settings.geminiEnabled && destination == StudioDestination.EDITOR) {
+                    if (settings.geminiEnabled && destination == StudioDestination.EDITOR && !isHorizontal) {
                         FloatingActionButton(
                             onClick = { viewModel.setShowGeminiSheet(true) },
                             containerColor = StudioAmber,
@@ -286,7 +334,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                     }
                 },
                 bottomBar = {
-                    if (!isExpanded) {
+                    if (!isHorizontal) {
                         NavigationBar(
                             containerColor = StudioSlate,
                             contentColor = StudioCyan,
@@ -297,31 +345,15 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                 onClick = { viewModel.setDestination(StudioDestination.HUB) },
                                 icon = { Icon(Icons.Rounded.Home, contentDescription = "Projects") },
                                 label = { Text("Projects") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = StudioCyan,
-                                    selectedTextColor = StudioCyan,
-                                    indicatorColor = StudioCyanContainer
-                                ),
+                                colors = barColors,
                                 modifier = Modifier.testTag("nav_hub")
                             )
                             NavigationBarItem(
                                 selected = destination == StudioDestination.EDITOR,
-                                onClick = {
-                                    if (activeProject != null) {
-                                        viewModel.setDestination(StudioDestination.EDITOR)
-                                    } else if (projects.isNotEmpty()) {
-                                        viewModel.openProject(projects.first())
-                                    } else {
-                                        viewModel.setShowNewDialog(true)
-                                    }
-                                },
+                                onClick = onEditorTabClick,
                                 icon = { Icon(Icons.Rounded.ViewInAr, contentDescription = "Studio Editor") },
                                 label = { Text("Editor") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = StudioCyan,
-                                    selectedTextColor = StudioCyan,
-                                    indicatorColor = StudioCyanContainer
-                                ),
+                                colors = barColors,
                                 modifier = Modifier.testTag("nav_editor")
                             )
                             NavigationBarItem(
@@ -329,11 +361,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                 onClick = { viewModel.setDestination(StudioDestination.SETTINGS) },
                                 icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
                                 label = { Text("Settings") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = StudioCyan,
-                                    selectedTextColor = StudioCyan,
-                                    indicatorColor = StudioCyanContainer
-                                ),
+                                colors = barColors,
                                 modifier = Modifier.testTag("nav_settings")
                             )
                         }
@@ -346,6 +374,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                             projects = projects,
                             activeFilter = activeFilter,
                             geminiEnabled = settings.geminiEnabled,
+                            isHorizontal = isHorizontal,
                             onFilterChange = viewModel::setFilter,
                             onNewProject = { viewModel.setShowNewDialog(true) },
                             onImportFile = { importLauncher.launch(arrayOf("*/*")) },
@@ -368,7 +397,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                     selectedPlatformId = selectedPlatformId,
                                     showGrid = settings.showViewportGrid,
                                     showAxes = settings.showViewportAxes,
-                                    isExpanded = isExpanded,
+                                    isExpanded = isHorizontal,
                                     onSelectObject = viewModel::selectObject,
                                     onSelectPlatform = viewModel::selectPlatform,
                                     onAddObject = viewModel::addLevelObject,
@@ -392,7 +421,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                     hasCopiedPose = copiedPose != null,
                                     showGrid = settings.showViewportGrid,
                                     showAxes = settings.showViewportAxes,
-                                    isExpanded = isExpanded,
+                                    isExpanded = isHorizontal,
                                     onSelectNode = viewModel::selectNode,
                                     onAddNode = viewModel::addGeoNode,
                                     onUpdateNode = viewModel::updateGeoNode,
@@ -422,6 +451,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                         }
                         StudioDestination.SETTINGS -> SettingsScreen(
                             settings = settings,
+                            isHorizontal = isHorizontal,
                             onSetGeminiEnabled = viewModel::setGeminiEnabled,
                             onSetBigEndian = viewModel::setDefaultBigEndian,
                             onSetDynosZip = viewModel::setDefaultDynosZip,
@@ -433,40 +463,46 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                 }
             }
         }
-    }
 
-    if (showNewDialog) {
-        NewProjectDialog(
-            onDismiss = { viewModel.setShowNewDialog(false) },
-            onCreate = viewModel::createProject
-        )
-    }
+        if (showNewDialog) {
+            NewProjectDialog(
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setShowNewDialog(false) },
+                onCreate = viewModel::createProject
+            )
+        }
 
-    exportTarget?.let { target ->
-        ExportDialog(
-            project = target,
-            defaultBigEndian = settings.defaultBigEndian,
-            defaultDynosZip = settings.defaultDynosZip,
-            onDismiss = { viewModel.setExportTarget(null) },
-            onExport = { fmt, be, voices -> viewModel.prepareExport(target, fmt, be, voices) }
-        )
-    }
+        exportTarget?.let { target ->
+            ExportDialog(
+                project = target,
+                defaultBigEndian = settings.defaultBigEndian,
+                defaultDynosZip = settings.defaultDynosZip,
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setExportTarget(null) },
+                onExport = { fmt, be, voices -> viewModel.prepareExport(target, fmt, be, voices) }
+            )
+        }
 
-    if (showApkGuide) {
-        ApkGuideDialog(onDismiss = { viewModel.setShowApkGuide(false) })
-    }
+        if (showApkGuide) {
+            ApkGuideDialog(
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setShowApkGuide(false) }
+            )
+        }
 
-    if (showGeminiSheet && settings.geminiEnabled) {
-        GeminiAssistantDialog(
-            activeProject = activeProject,
-            state = geminiState,
-            onDismiss = { viewModel.setShowGeminiSheet(false) },
-            onAskChat = viewModel::askGeminiChat,
-            onGenerateLevel = viewModel::generateLevelWithGemini,
-            onGenerateAnim = viewModel::generateAnimWithGemini,
-            onApplyLevel = viewModel::applyLevelPatch,
-            onApplyAnim = viewModel::applyAnimPatch
-        )
+        if (showGeminiSheet && settings.geminiEnabled) {
+            GeminiAssistantDialog(
+                activeProject = activeProject,
+                state = geminiState,
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setShowGeminiSheet(false) },
+                onAskChat = viewModel::askGeminiChat,
+                onGenerateLevel = viewModel::generateLevelWithGemini,
+                onGenerateAnim = viewModel::generateAnimWithGemini,
+                onApplyLevel = viewModel::applyLevelPatch,
+                onApplyAnim = viewModel::applyAnimPatch
+            )
+        }
     }
 }
 
