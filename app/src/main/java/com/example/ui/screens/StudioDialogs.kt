@@ -1,0 +1,471 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.ai.GeneratedAnimPatch
+import com.example.ai.GeneratedLevelPatch
+import com.example.codec.Sm64Codecs
+import com.example.data.ProjectType
+import com.example.data.StarterTemplate
+import com.example.data.StudioProject
+import com.example.data.sanitizeSymbolName
+import com.example.ui.ExportFormat
+import com.example.ui.GeminiUiState
+import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioCard
+import com.example.ui.theme.StudioCyan
+import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioRuby
+import com.example.ui.theme.StudioSlate
+import com.example.ui.theme.StudioTextPrimary
+import com.example.ui.theme.StudioTextSecondary
+
+@Composable
+fun NewProjectDialog(
+    onDismiss: () -> Unit,
+    onCreate: (name: String, symbol: String, template: StarterTemplate) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var selectedTemplate by remember { mutableStateOf(StarterTemplate.FLOATING_ARENA) }
+    val previewSym = remember(name, selectedTemplate) {
+        sanitizeSymbolName(name.ifBlank { selectedTemplate.title })
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(StudioSlate)
+                .border(1.dp, StudioBorder, RoundedCornerShape(22.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Create New Project", style = MaterialTheme.typography.headlineSmall, color = StudioTextPrimary)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
+                }
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Project Name") },
+                placeholder = { Text("e.g. Sky Citadel") },
+                supportingText = { Text("C symbol: $previewSym", style = MaterialTheme.typography.labelSmall, color = StudioCyan) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("new_project_name_input")
+            )
+            Text("Choose Blueprint", style = MaterialTheme.typography.titleSmall, color = StudioTextSecondary)
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(StarterTemplate.entries) { tpl ->
+                    val isSel = tpl == selectedTemplate
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSel) StudioCard else StudioObsidian)
+                            .border(1.5.dp, if (isSel) tpl.type.accentColor() else StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .clickable { selectedTemplate = tpl }
+                            .padding(12.dp)
+                            .testTag("template_${tpl.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TypeBadge(tpl.type)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tpl.title, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                            Text(tpl.subtitle, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                        }
+                        if (isSel) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = tpl.type.accentColor(), modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onCreate(name.ifBlank { selectedTemplate.title }, previewSym, selectedTemplate) },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                    modifier = Modifier.testTag("confirm_create_project_button")
+                ) {
+                    Text("Create Asset")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExportDialog(
+    project: StudioProject,
+    defaultBigEndian: Boolean,
+    defaultDynosZip: Boolean,
+    onDismiss: () -> Unit,
+    onExport: (ExportFormat, Boolean, Boolean) -> Unit
+) {
+    val formats = remember(project.type) {
+        when (project.type) {
+            ProjectType.LEVEL -> listOf(
+                ExportFormat.LEVEL_BINARY,
+                ExportFormat.DYNOS_BIN_ZIP,
+                ExportFormat.C_SOURCE_ZIP,
+                ExportFormat.PROJECT_JSON
+            )
+            ProjectType.CHAR_SELECT -> listOf(
+                ExportFormat.CHAR_SELECT_MOD,
+                ExportFormat.ACTOR_BINARY,
+                ExportFormat.DYNOS_BIN_ZIP,
+                ExportFormat.C_SOURCE_ZIP,
+                ExportFormat.PROJECT_JSON
+            )
+            ProjectType.VOICE_PACK -> listOf(
+                ExportFormat.C_SOURCE_ZIP,
+                ExportFormat.CHAR_SELECT_MOD,
+                ExportFormat.PROJECT_JSON
+            )
+            else -> listOf(
+                if (defaultDynosZip) ExportFormat.DYNOS_BIN_ZIP else ExportFormat.ACTOR_BINARY,
+                if (defaultDynosZip) ExportFormat.ACTOR_BINARY else ExportFormat.DYNOS_BIN_ZIP,
+                ExportFormat.C_SOURCE_ZIP,
+                ExportFormat.CHAR_SELECT_MOD,
+                ExportFormat.PROJECT_JSON
+            )
+        }
+    }
+    var selectedFormat by remember(formats) { mutableStateOf(formats.first()) }
+    var bigEndian by remember { mutableStateOf(defaultBigEndian) }
+    var includeVoices by remember { mutableStateOf(project.actor != null) }
+    var showPreview by remember { mutableStateOf(false) }
+
+    val previewText = remember(project, selectedFormat, bigEndian, showPreview) {
+        if (!showPreview) "" else when (selectedFormat) {
+            ExportFormat.LEVEL_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeLevelBinary(project, bigEndian))
+            ExportFormat.ACTOR_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeActorBinary(project, bigEndian))
+            ExportFormat.CHAR_SELECT_MOD -> Sm64Codecs.generateCharSelectMainLua(project).take(1400)
+            ExportFormat.PROJECT_JSON -> com.example.data.StudioJson.encodeProject(project).take(1400)
+            else -> Sm64Codecs.generateSourceFiles(project).entries.firstOrNull()?.let { "${it.key}\n\n${it.value.take(1200)}" }.orEmpty()
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(StudioSlate)
+                .border(1.dp, StudioBorder, RoundedCornerShape(22.dp))
+                .padding(18.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("Export ${project.name}", style = MaterialTheme.typography.headlineSmall, color = StudioTextPrimary)
+                    Text("Choose sm64coopdx output format", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
+                }
+            }
+            formats.forEach { fmt ->
+                val isSel = fmt == selectedFormat
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSel) StudioCard else StudioObsidian)
+                        .border(1.5.dp, if (isSel) StudioCyan else StudioBorder, RoundedCornerShape(12.dp))
+                        .clickable { selectedFormat = fmt }
+                        .padding(12.dp)
+                        .testTag("export_format_${fmt.name.lowercase()}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(fmt.label, style = MaterialTheme.typography.titleSmall, color = if (isSel) StudioCyan else StudioTextPrimary)
+                    Text(".${fmt.extension}", style = MaterialTheme.typography.labelMedium, color = StudioAmber)
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Big-Endian Byte Order (N64)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                Switch(checked = bigEndian, onCheckedChange = { bigEndian = it })
+            }
+            if (project.actor != null && selectedFormat != ExportFormat.ACTOR_BINARY && selectedFormat != ExportFormat.PROJECT_JSON) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Include Voice Clips (.wav)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                    Switch(checked = includeVoices, onCheckedChange = { includeVoices = it })
+                }
+            }
+            TextButton(onClick = { showPreview = !showPreview }, modifier = Modifier.testTag("export_toggle_preview")) {
+                Text(if (showPreview) "Hide Hex / Code Preview" else "Inspect Hex / Code Preview", color = StudioAmber)
+            }
+            if (showPreview) {
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioEmerald,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(StudioObsidian, RoundedCornerShape(10.dp))
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                )
+            }
+            Button(
+                onClick = { onExport(selectedFormat, bigEndian, includeVoices) },
+                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_export_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save ${selectedFormat.label}")
+            }
+        }
+    }
+}
+
+@Composable
+fun ApkGuideDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(StudioSlate)
+                .border(1.dp, StudioBorder, RoundedCornerShape(20.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.RocketLaunch, contentDescription = null, tint = StudioCyan)
+                Text("Build CoopForge APK", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
+            }
+            Text(
+                "A ready-to-run GitHub Actions workflow is included at:\n.github/workflows/android-build.yml",
+                style = MaterialTheme.typography.labelMedium,
+                color = StudioEmerald
+            )
+            Text(
+                "1. Push this project to GitHub (use AI Studio's GitHub export menu).\n" +
+                    "2. Open the Actions tab → 'Build CoopForge APK'.\n" +
+                    "3. Run the workflow (or push to main).\n" +
+                    "4. Download 'coopforge-debug-apk' from Artifacts and install on your Android device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioTextSecondary
+            )
+            Text(
+                "Tip: In AI Studio you can also export a ZIP or build APKs directly from the settings menu.",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioAmber
+            )
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Got It")
+            }
+        }
+    }
+}
+
+@Composable
+fun GeminiAssistantDialog(
+    activeProject: StudioProject?,
+    state: GeminiUiState,
+    onDismiss: () -> Unit,
+    onAskChat: (String) -> Unit,
+    onGenerateLevel: (String) -> Unit,
+    onGenerateAnim: (String) -> Unit,
+    onApplyLevel: (GeneratedLevelPatch) -> Unit,
+    onApplyAnim: (GeneratedAnimPatch) -> Unit
+) {
+    val availableModes = remember(activeProject?.type) {
+        buildList {
+            if (activeProject?.type == ProjectType.LEVEL) add("Level Layout")
+            if (activeProject?.actor != null) add("Anim Keys")
+            add("Mod Q&A")
+        }
+    }
+    var modeIdx by remember(availableModes) { mutableIntStateOf(0) }
+    var prompt by remember { mutableStateOf("") }
+    val currentMode = availableModes.getOrElse(modeIdx) { "Mod Q&A" }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(StudioSlate)
+                .border(1.dp, StudioAmber.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
+                .padding(18.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = StudioAmber)
+                    Text("Gemini Assistant", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(availableModes.size) { i ->
+                    FilterChip(
+                        selected = modeIdx == i,
+                        onClick = { modeIdx = i },
+                        label = { Text(availableModes[i]) }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                label = {
+                    Text(
+                        when (currentMode) {
+                            "Level Layout" -> "Describe your stage..."
+                            "Anim Keys" -> "Describe the motion..."
+                            else -> "Ask about sm64coopdx C / Lua..."
+                        }
+                    )
+                },
+                placeholder = {
+                    Text(
+                        when (currentMode) {
+                            "Level Layout" -> "floating lava arena with 4 coins and a star"
+                            "Anim Keys" -> "excited victory jump raising both arms"
+                            else -> "How do I add a custom wing cap in CS?"
+                        }
+                    )
+                },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("gemini_prompt_input")
+            )
+            Button(
+                onClick = {
+                    when (currentMode) {
+                        "Level Layout" -> onGenerateLevel(prompt)
+                        "Anim Keys" -> onGenerateAnim(prompt)
+                        else -> onAskChat(prompt)
+                    }
+                },
+                enabled = prompt.isNotBlank() && state !is GeminiUiState.Loading,
+                colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
+                modifier = Modifier.fillMaxWidth().testTag("gemini_send_button")
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Generate with Gemini")
+            }
+
+            when (state) {
+                GeminiUiState.Idle -> Unit
+                GeminiUiState.Loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = StudioAmber, strokeWidth = 2.dp)
+                    Text("Thinking via Firebase AI Logic...", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                }
+                is GeminiUiState.Streaming -> Text(
+                    state.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextPrimary,
+                    modifier = Modifier.fillMaxWidth().background(StudioObsidian, RoundedCornerShape(10.dp)).padding(12.dp)
+                )
+                is GeminiUiState.TextSuccess -> Text(
+                    state.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextPrimary,
+                    modifier = Modifier.fillMaxWidth().background(StudioObsidian, RoundedCornerShape(10.dp)).padding(12.dp)
+                )
+                is GeminiUiState.LevelReady -> StudioCardPanel {
+                    Text(state.patch.summary, style = MaterialTheme.typography.titleSmall, color = StudioEmerald)
+                    Text("${state.patch.platforms.size} platforms · ${state.patch.objects.size} objects ready", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    Button(
+                        onClick = { onApplyLevel(state.patch) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = Color(0xFF022419)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Apply to Level") }
+                }
+                is GeminiUiState.AnimReady -> StudioCardPanel {
+                    Text(state.patch.summary, style = MaterialTheme.typography.titleSmall, color = StudioAmber)
+                    Text("${state.patch.clipName} · ${state.patch.loopEnd} frames · ${state.patch.keyframesByBoneName.size} bones", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    Button(
+                        onClick = { onApplyAnim(state.patch) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add Animation Clip") }
+                }
+                is GeminiUiState.Error -> Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(StudioRuby.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioRuby)
+                    Text(state.message, style = MaterialTheme.typography.bodySmall, color = StudioRuby)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CoopForge",
+  "description": "Dark 3D modding studio to create, animate, import, and export .lvl and .bin files for sm64coopdx, with an optional Settings-toggled Gemini assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

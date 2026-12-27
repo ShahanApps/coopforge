@@ -1,0 +1,575 @@
+package com.example.codec
+
+import com.example.audio.VoiceSynthEngine
+import com.example.data.ActorDocument
+import com.example.data.AnimationClip
+import com.example.data.AnimFlags
+import com.example.data.LevelDocument
+import com.example.data.ProjectType
+import com.example.data.StudioJson
+import com.example.data.StudioProject
+import com.example.data.degreesToN64S16
+import com.example.data.formatN64HexAngle
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+object Sm64Codecs {
+    const val MAGIC_LEVEL = "CFGL"
+    const val MAGIC_ACTOR = "CFGA"
+
+    fun encodeLevelBinary(project: StudioProject, bigEndian: Boolean = true): ByteArray {
+        val level = project.level ?: LevelDocument()
+        val order = if (bigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+        val scriptOut = ByteArrayOutputStream()
+
+        fun writeCmd(bytes: ByteArray) = scriptOut.write(bytes)
+        fun buf(size: Int) = ByteBuffer.allocate(size).order(order)
+
+        // 0x17 AREA (length 8)
+        writeCmd(buf(8).put(0x17).put(0x08).put(level.areaId.toByte()).put(0x00).putInt(0x07000000).array())
+
+        // 0x1F MARIO (length 8)
+        writeCmd(buf(8).put(0x1F).put(0x08).put(0x01).put(0x00).putInt(0x00000001).array())
+
+        // 0x24 OBJECT (length 24)
+        level.objects.forEachIndexed { idx, obj ->
+            writeCmd(
+                buf(24)
+                    .put(0x24).put(0x18).put(obj.actMask.toByte()).put((idx and 0xFF).toByte())
+                    .putShort(obj.x.toInt().toShort())
+                    .putShort(obj.y.toInt().toShort())
+                    .putShort(obj.z.toInt().toShort())
+                    .putShort(obj.rx.toInt().toShort())
+                    .putShort(obj.ry.toInt().toShort())
+                    .putShort(obj.rz.toInt().toShort())
+                    .putInt(obj.bhvParams.toInt())
+                    .putInt(0x13000000 + (idx * 0x20))
+                    .array()
+            )
+        }
+
+        // 0x26 WARP_NODE (length 8)
+        level.warps.forEach { w ->
+            writeCmd(
+                buf(8)
+                    .put(0x26).put(0x08)
+                    .put((w.id and 0xFF).toByte())
+                    .put(0x01)
+                    .put((w.destArea and 0xFF).toByte())
+                    .put((w.destNode and 0xFF).toByte())
+                    .putShort(if (w.checkpoint) 0x80 else 0x00)
+                    .array()
+            )
+        }
+
+        // 0x2E TERRAIN (length 8)
+        writeCmd(buf(8).put(0x2E).put(0x08).putShort(0).putInt(0x07001000).array())
+
+        // 0x02 END_LEVEL (length 4)
+        writeCmd(buf(4).put(0x02).put(0x04).putShort(0).array())
+
+        // Collision vertices & triangles summary block
+        val colBuf = buf(4 + level.platforms.size * 16)
+        colBuf.putInt(level.platforms.size)
+        level.platforms.forEach { p ->
+            colBuf.putShort(p.x.toInt().toShort())
+            colBuf.putShort(p.y.toInt().toShort())
+            colBuf.putShort(p.z.toInt().toShort())
+            colBuf.putShort(p.width.toInt().toShort())
+            colBuf.putShort(p.height.toInt().toShort())
+            colBuf.putShort(p.depth.toInt().toShort())
+            colBuf.putInt(p.surface.ordinal)
+        }
+
+        val jsonFooter = StudioJson.encodeProject(project).toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        val dos = DataOutputStream(out)
+        val scriptBytes = scriptOut.toByteArray()
+        val colBytes = colBuf.array()
+
+        dos.write(scriptBytes)
+        dos.write(colBytes)
+        // Lossless CoopForge trailer so the file re-imports accurately
+        dos.write(MAGIC_LEVEL.toByteArray(Charsets.US_ASCII))
+        dos.write(if (bigEndian) 1 else 0)
+        dos.writeInt(scriptBytes.size)
+        dos.writeInt(colBytes.size)
+        dos.write(jsonFooter)
+        dos.writeInt(jsonFooter.size)
+        dos.write(MAGIC_LEVEL.toByteArray(Charsets.US_ASCII))
+        dos.flush()
+        return out.toByteArray()
+    }
+
+    fun encodeActorBinary(project: StudioProject, bigEndian: Boolean = true): ByteArray {
+        val actor = project.actor ?: ActorDocument()
+        val order = if (bigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+        val geoOut = ByteArrayOutputStream()
+        fun buf(size: Int) = ByteBuffer.allocate(size).order(order)
+
+        // 0x0B GEO_NODE_START
+        geoOut.write(buf(4).put(0x0B).put(0).putShort(0).array())
+        // 0x04 GEO_OPEN_NODE
+        geoOut.write(buf(4).put(0x04).put(0).putShort(0).array())
+
+        actor.geoNodes.forEach { node ->
+            // 0x13 GEO_ANIMATED_PART / 0x15 GEO_DISPLAY_LIST approximation
+            val opcode: Byte = when (node.type.name) {
+                "ANIMATED_PART" -> 0x13
+                "DISPLAY_LIST" -> 0x15
+                "TRANSLATE_ROTATE" -> 0x10
+                "SWITCH_CASE" -> 0x0E
+                "BILLBOARD" -> 0x11
+                "SHADOW" -> 0x16
+                "SCALE" -> 0x1D
+                else -> 0x0B
+            }
+            geoOut.write(
+                buf(16)
+                    .put(opcode)
+                    .put(node.drawLayer.id.toByte())
+                    .putShort(node.offsetX.toInt().toShort())
+                    .putShort(node.offsetY.toInt().toShort())
+                    .putShort(node.offsetZ.toInt().toShort())
+                    .putShort((node.sizeX * node.scale).toInt().toShort())
+                    .putShort((node.sizeY * node.scale).toInt().toShort())
+                    .putShort((node.sizeZ * node.scale).toInt().toShort())
+                    .putShort((node.colorArgb and 0xFFFF).toShort())
+                    .array()
+            )
+        }
+        // 0x05 GEO_CLOSE_NODE & 0x01 GEO_END
+        geoOut.write(buf(4).put(0x05).put(0).putShort(0).array())
+        geoOut.write(buf(4).put(0x01).put(0).putShort(0).array())
+
+        // Encode SM64 Animation struct blocks
+        val animOut = ByteArrayOutputStream()
+        animOut.write(buf(4).putInt(actor.animations.size).array())
+        actor.animations.forEach { clip ->
+            val values = mutableListOf<Short>()
+            val indices = mutableListOf<Int>()
+            actor.geoNodes.forEach { node ->
+                val track = clip.tracks[node.id].orEmpty().sortedBy { it.frame }
+                val startIdx = values.size
+                if (track.isEmpty()) {
+                    values += 0
+                    indices += startIdx; indices += 1
+                    indices += startIdx; indices += 1
+                    indices += startIdx; indices += 1
+                } else {
+                    val rxStart = values.size; track.forEach { values += degreesToN64S16(it.rx).toShort() }
+                    val ryStart = values.size; track.forEach { values += degreesToN64S16(it.ry).toShort() }
+                    val rzStart = values.size; track.forEach { values += degreesToN64S16(it.rz).toShort() }
+                    indices += rxStart; indices += track.size
+                    indices += ryStart; indices += track.size
+                    indices += rzStart; indices += track.size
+                }
+            }
+            animOut.write(
+                buf(20)
+                    .putShort(clip.flags.toShort())
+                    .putShort(clip.animYTransDivisor.toShort())
+                    .putShort(clip.startFrame.toShort())
+                    .putShort(clip.loopStart.toShort())
+                    .putShort(clip.loopEnd.toShort())
+                    .putShort(actor.geoNodes.size.toShort())
+                    .putInt(values.size)
+                    .putInt(indices.size)
+                    .array()
+            )
+            val valBuf = buf(values.size * 2)
+            values.forEach { valBuf.putShort(it) }
+            animOut.write(valBuf.array())
+            val idxBuf = buf(indices.size * 2)
+            indices.forEach { idxBuf.putShort(it.toShort()) }
+            animOut.write(idxBuf.array())
+        }
+
+        val jsonFooter = StudioJson.encodeProject(project).toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        val dos = DataOutputStream(out)
+        val geoBytes = geoOut.toByteArray()
+        val animBytes = animOut.toByteArray()
+
+        dos.write(geoBytes)
+        dos.write(animBytes)
+        dos.write(MAGIC_ACTOR.toByteArray(Charsets.US_ASCII))
+        dos.write(if (bigEndian) 1 else 0)
+        dos.writeInt(geoBytes.size)
+        dos.writeInt(animBytes.size)
+        dos.write(jsonFooter)
+        dos.writeInt(jsonFooter.size)
+        dos.write(MAGIC_ACTOR.toByteArray(Charsets.US_ASCII))
+        dos.flush()
+        return out.toByteArray()
+    }
+
+    fun generateSourceFiles(project: StudioProject): Map<String, String> = when (project.type) {
+        ProjectType.LEVEL -> generateLevelC(project)
+        ProjectType.ACTOR, ProjectType.ANIMATION -> generateActorC(project)
+        ProjectType.VOICE_PACK -> mapOf(
+            "voice_table.lua" to generateVoiceTableLua(project),
+            "README.txt" to "Drop sound/*.wav next to main.lua and register with Character Select."
+        )
+        ProjectType.CHAR_SELECT -> generateActorC(project) + mapOf(
+            "main.lua" to generateCharSelectMainLua(project),
+            "textures/README_icon.txt" to "Add a 32x32 or 64x64 RGBA PNG named ${project.actor?.charSelect?.iconFileName ?: "${project.symbolName}_icon.png"} here."
+        )
+    }
+
+    fun generateLevelC(project: StudioProject): Map<String, String> {
+        val sym = project.symbolName
+        val lvl = project.level ?: LevelDocument()
+
+        val scriptC = buildString {
+            appendLine("#include <ultra64.h>")
+            appendLine("#include \"sm64.h\"")
+            appendLine("#include \"level_commands.h\"")
+            appendLine("#include \"levels/$sym/header.h\"")
+            appendLine()
+            appendLine("const LevelScript level_${sym}_entry[] = {")
+            appendLine("    INIT_LEVEL(),")
+            appendLine("    AREA(${lvl.areaId}, ${sym}_area_${lvl.areaId}_geo),")
+            appendLine("        MARIO(MODEL_MARIO, 0x00000001, bhvMario),")
+            lvl.objects.forEach { o ->
+                val params = "0x" + (o.bhvParams and 0xFFFFFFFFL).toString(16).uppercase().padStart(8, '0')
+                appendLine("        OBJECT(${o.modelId}, ${o.x.toInt()}, ${o.y.toInt()}, ${o.z.toInt()}, ${o.rx.toInt()}, ${o.ry.toInt()}, ${o.rz.toInt()}, $params, ${o.behavior}),")
+            }
+            lvl.warps.forEach { w ->
+                val idHex = "0x" + w.id.toString(16).uppercase().padStart(2, '0')
+                val destHex = "0x" + w.destNode.toString(16).uppercase().padStart(2, '0')
+                val flag = if (w.checkpoint) "WARP_CHECKPOINT" else "WARP_NO_CHECKPOINT"
+                appendLine("        WARP_NODE($idHex, ${w.destLevel}, ${w.destArea}, $destHex, $flag),")
+            }
+            appendLine("        TERRAIN(${sym}_area_${lvl.areaId}_collision),")
+            appendLine("        SET_BACKGROUND_MUSIC(0x00, ${lvl.musicSeq}),")
+            appendLine("    END_AREA(),")
+            appendLine("    MARIO_POS(${lvl.areaId}, ${lvl.marioYaw.toInt()}, ${lvl.marioSpawn.x.toInt()}, ${lvl.marioSpawn.y.toInt()}, ${lvl.marioSpawn.z.toInt()}),")
+            appendLine("    EXIT(),")
+            appendLine("};")
+        }
+
+        val colC = buildString {
+            appendLine("// Generated by CoopForge for sm64coopdx")
+            appendLine("const Collision ${sym}_area_${lvl.areaId}_collision[] = {")
+            appendLine("    COL_INIT(),")
+            appendLine("    COL_VERTEX_INIT(${lvl.platforms.size * 4}),")
+            lvl.platforms.forEach { p ->
+                val hx = (p.width * 0.5f).toInt()
+                val hz = (p.depth * 0.5f).toInt()
+                val y = p.y.toInt()
+                appendLine("    COL_VERTEX(${p.x.toInt() - hx}, $y, ${p.z.toInt() - hz}),")
+                appendLine("    COL_VERTEX(${p.x.toInt() + hx}, $y, ${p.z.toInt() - hz}),")
+                appendLine("    COL_VERTEX(${p.x.toInt() + hx}, $y, ${p.z.toInt() + hz}),")
+                appendLine("    COL_VERTEX(${p.x.toInt() - hx}, $y, ${p.z.toInt() + hz}),")
+            }
+            lvl.platforms.forEachIndexed { idx, p ->
+                val base = idx * 4
+                appendLine("    COL_TRI_INIT(${p.surface.sm64Constant}, 2),")
+                appendLine("    COL_TRI($base, ${base + 2}, ${base + 1}),")
+                appendLine("    COL_TRI($base, ${base + 3}, ${base + 2}),")
+            }
+            appendLine("    COL_TRI_STOP(),")
+            appendLine("    COL_END(),")
+            appendLine("};")
+        }
+
+        val mainLua = buildString {
+            appendLine("-- name: ${project.name}")
+            appendLine("-- description: Custom level generated with CoopForge")
+            appendLine("local LEVEL_${sym.uppercase()} = level_register('level_${sym}_entry', COURSE_NONE, '${project.name}', '$sym', 28000, 0x28, 0x28, 0x28)")
+            appendLine("hook_event(HOOK_ON_LEVEL_INIT, function()")
+            appendLine("    -- Warp via /warp or custom hook to LEVEL_${sym.uppercase()}")
+            appendLine("end)")
+        }
+
+        return mapOf(
+            "levels/$sym/script.c" to scriptC,
+            "levels/$sym/areas/${lvl.areaId}/collision.inc.c" to colC,
+            "main.lua" to mainLua
+        )
+    }
+
+    fun generateActorC(project: StudioProject): Map<String, String> {
+        val sym = project.symbolName
+        val actor = project.actor ?: ActorDocument()
+        val files = mutableMapOf<String, String>()
+
+        val geoC = buildString {
+            appendLine("// Generated by CoopForge for sm64coopdx")
+            appendLine("#include \"src/game/envfx_snow.h\"")
+            appendLine()
+            appendLine("const GeoLayout ${sym}_geo[] = {")
+            appendLine("    GEO_NODE_START(),")
+            appendLine("    GEO_OPEN_NODE(),")
+            actor.geoNodes.forEach { n ->
+                val meshRef = if (n.meshShape.name == "NONE") "NULL" else "${sym}_${n.name}_mesh"
+                val ox = n.offsetX.toInt(); val oy = n.offsetY.toInt(); val oz = n.offsetZ.toInt()
+                when (n.type.name) {
+                    "SHADOW" -> appendLine("        GEO_SHADOW(SHADOW_CIRCLE_4_VERTS, 0xC8, ${n.shadowRadius}),")
+                    "DISPLAY_LIST" -> appendLine("        GEO_DISPLAY_LIST(${n.drawLayer.sm64Constant}, $meshRef),")
+                    "SCALE" -> appendLine("        GEO_SCALE(0x00, ${(n.scale * 65536).toInt()}),")
+                    "BILLBOARD" -> appendLine("        GEO_BILLBOARD(),")
+                    "SWITCH_CASE" -> appendLine("        GEO_SWITCH_CASE(${n.switchParam}, geo_switch_anim_state),")
+                    else -> appendLine("        GEO_ANIMATED_PART(${n.drawLayer.sm64Constant}, $ox, $oy, $oz, $meshRef),")
+                }
+            }
+            appendLine("    GEO_CLOSE_NODE(),")
+            appendLine("    GEO_END(),")
+            appendLine("};")
+        }
+        files["actors/$sym/geo.inc.c"] = geoC
+
+        val modelC = buildString {
+            appendLine("// Low-poly display list declarations for $sym")
+            actor.geoNodes.filter { it.meshShape.name != "NONE" }.forEach { n ->
+                val r = ((n.colorArgb shr 16) and 0xFF).toInt()
+                val g = ((n.colorArgb shr 8) and 0xFF).toInt()
+                val b = (n.colorArgb and 0xFF).toInt()
+                val a = if (n.drawLayer.id == 5) 140 else 255
+                appendLine("static const Vtx ${sym}_${n.name}_vtx[] = {")
+                val hx = (n.sizeX * 0.5f).toInt(); val hy = (n.sizeY * 0.5f).toInt(); val hz = (n.sizeZ * 0.5f).toInt()
+                appendLine("    {{ {-$hx, -$hy, $hz}, 0, {0, 0}, {$r, $g, $b, $a} }},")
+                appendLine("    {{ { $hx, -$hy, $hz}, 0, {0, 0}, {$r, $g, $b, $a} }},")
+                appendLine("    {{ { $hx,  $hy, $hz}, 0, {0, 0}, {$r, $g, $b, $a} }},")
+                appendLine("    {{ {-$hx,  $hy, $hz}, 0, {0, 0}, {$r, $g, $b, $a} }},")
+                appendLine("};")
+                appendLine("const Gfx ${sym}_${n.name}_mesh[] = {")
+                appendLine("    gsSPVertex(${sym}_${n.name}_vtx, 4, 0),")
+                appendLine("    gsSP2Triangles(0, 1, 2, 0, 0, 2, 3, 0),")
+                appendLine("    gsSPEndDisplayList(),")
+                appendLine("};")
+                appendLine()
+            }
+        }
+        files["actors/$sym/model.inc.c"] = modelC
+
+        actor.animations.forEachIndexed { idx, clip ->
+            files["actors/$sym/anims/${clip.name}.inc.c"] = generateAnimC(sym, actor, clip, idx)
+        }
+        if (actor.animations.isNotEmpty()) {
+            val tableC = buildString {
+                appendLine("const struct Animation *const ${sym}_anims[] = {")
+                actor.animations.forEach { appendLine("    &${sym}_${it.name},") }
+                appendLine("    NULL,")
+                appendLine("};")
+            }
+            files["actors/$sym/anims/table.inc.c"] = tableC
+        }
+
+        return files
+    }
+
+    private fun generateAnimC(sym: String, actor: ActorDocument, clip: AnimationClip, idx: Int): String = buildString {
+        val values = mutableListOf<String>()
+        val indices = mutableListOf<String>()
+        actor.geoNodes.forEach { node ->
+            val track = clip.tracks[node.id].orEmpty().sortedBy { it.frame }
+            val start = values.size
+            if (track.isEmpty()) {
+                values += "0x0000"
+                repeat(3) { indices += "1, $start" }
+            } else {
+                val rxStart = values.size; track.forEach { values += formatN64HexAngle(it.rx) }
+                val ryStart = values.size; track.forEach { values += formatN64HexAngle(it.ry) }
+                val rzStart = values.size; track.forEach { values += formatN64HexAngle(it.rz) }
+                indices += "${track.size}, $rxStart"
+                indices += "${track.size}, $ryStart"
+                indices += "${track.size}, $rzStart"
+            }
+        }
+        val flagDesc = buildList {
+            if (clip.flags and AnimFlags.NOLOOP != 0) add("ANIM_FLAG_NOLOOP")
+            if (clip.flags and AnimFlags.BACKWARD != 0) add("ANIM_FLAG_BACKWARD")
+            if (clip.flags and AnimFlags.HOR_TRANS != 0) add("ANIM_FLAG_HOR_TRANS")
+            if (clip.flags and AnimFlags.VERT_TRANS != 0) add("ANIM_FLAG_VERT_TRANS")
+        }.ifEmpty { listOf("0") }.joinToString(" | ")
+
+        appendLine("// Animation #$idx: ${clip.name}")
+        appendLine("static const s16 ${sym}_${clip.name}_values[] = {")
+        values.chunked(12).forEach { chunk -> appendLine("    ${chunk.joinToString(", ")},") }
+        appendLine("};")
+        appendLine()
+        appendLine("static const u16 ${sym}_${clip.name}_indices[] = {")
+        indices.chunked(6).forEach { chunk -> appendLine("    ${chunk.joinToString(", ")},") }
+        appendLine("};")
+        appendLine()
+        appendLine("const struct Animation ${sym}_${clip.name} = {")
+        appendLine("    $flagDesc, // flags")
+        appendLine("    ${clip.animYTransDivisor}, // animYTransDivisor")
+        appendLine("    ${clip.startFrame}, // startFrame")
+        appendLine("    ${clip.loopStart}, // loopStart")
+        appendLine("    ${clip.loopEnd}, // loopEnd")
+        appendLine("    ANIMINDEX_NUMPARTS(${sym}_${clip.name}_indices),")
+        appendLine("    ${sym}_${clip.name}_values,")
+        appendLine("    ${sym}_${clip.name}_indices,")
+        appendLine("    0, // length")
+        appendLine("};")
+    }
+
+    fun generateVoiceTableLua(project: StudioProject): String {
+        val sym = project.symbolName.uppercase()
+        val slots = project.actor?.voicePack?.slots.orEmpty().filter { it.enabled }
+        return buildString {
+            appendLine("local VOICETABLE_${sym} = {")
+            slots.forEach { slot ->
+                val pad = " ".repeat((30 - slot.soundConst.length).coerceAtLeast(1))
+                appendLine("    [${slot.soundConst}]$pad= '${project.symbolName}_${slot.exportFileName}',")
+            }
+            appendLine("}")
+        }
+    }
+
+    fun generateCharSelectMainLua(project: StudioProject): String {
+        val actor = project.actor ?: ActorDocument()
+        val cs = actor.charSelect
+        val sym = project.symbolName
+        val symUpper = sym.uppercase()
+        val r = ((cs.uiColorRgb shr 16) and 0xFF).toInt()
+        val g = ((cs.uiColorRgb shr 8) and 0xFF).toInt()
+        val b = (cs.uiColorRgb and 0xFF).toInt()
+        val p = cs.palette
+
+        return buildString {
+            appendLine("-- name: [CS] ${cs.modDisplayName}")
+            appendLine("-- description: ${cs.descriptionLine1}")
+            appendLine("-- deluxe: ${if (cs.deluxeOnly) "true" else "false"}")
+            appendLine()
+            appendLine("if not _G.charSelectExists then")
+            appendLine("    djui_popup_create(\"\\\\#ffffdc\\\\Error:\\nCharacter Select mod is required!\", 4)")
+            appendLine("    return")
+            appendLine("end")
+            appendLine()
+            appendLine(generateVoiceTableLua(project).trimEnd())
+            appendLine()
+            appendLine("local E_MODEL_${symUpper} = smlua_model_util_get_id(\"${cs.modelGeoSymbol}\")")
+            if (cs.includeCaps) {
+                appendLine("local CAPTABLE_${symUpper} = {")
+                appendLine("    normal = smlua_model_util_get_id(\"${sym}_cap_normal_geo\"),")
+                appendLine("    wing = smlua_model_util_get_id(\"${sym}_cap_wing_geo\"),")
+                appendLine("    metal = smlua_model_util_get_id(\"${sym}_cap_metal_geo\"),")
+                appendLine("    metalWing = smlua_model_util_get_id(\"${sym}_cap_metal_wing_geo\"),")
+                appendLine("}")
+            }
+            if (cs.includePalette) {
+                appendLine("local PALETTE_${symUpper} = {")
+                appendLine("    [PANTS]  = \"${p.pants}\",")
+                appendLine("    [SHIRT]  = \"${p.shirt}\",")
+                appendLine("    [GLOVES] = \"${p.gloves}\",")
+                appendLine("    [SHOES]  = \"${p.shoes}\",")
+                appendLine("    [HAIR]   = \"${p.hair}\",")
+                appendLine("    [SKIN]   = \"${p.skin}\",")
+                appendLine("    [CAP]    = \"${p.cap}\",")
+                appendLine("}")
+            }
+            appendLine()
+            appendLine("local CSloaded = false")
+            appendLine("local function on_character_select_load()")
+            appendLine("    _G.charSelect.character_add(")
+            appendLine("        \"${cs.modDisplayName}\",")
+            appendLine("        {\"${cs.descriptionLine1}\", \"${cs.descriptionLine2}\"},")
+            appendLine("        \"${cs.author}\",")
+            appendLine("        {r = $r, g = $g, b = $b},")
+            appendLine("        E_MODEL_${symUpper},")
+            appendLine("        ${cs.baseChar.luaConst},")
+            appendLine("        get_texture_info(\"${cs.iconFileName}\")")
+            appendLine("    )")
+            if (cs.includeCaps) appendLine("    _G.charSelect.character_add_caps(E_MODEL_${symUpper}, CAPTABLE_${symUpper})")
+            appendLine("    _G.charSelect.character_add_voice(E_MODEL_${symUpper}, VOICETABLE_${symUpper})")
+            if (cs.includePalette) {
+                appendLine("    if _G.charSelect.character_add_palette_preset then")
+                appendLine("        _G.charSelect.character_add_palette_preset(E_MODEL_${symUpper}, PALETTE_${symUpper}, \"Default\")")
+                appendLine("    end")
+            }
+            appendLine("    CSloaded = true")
+            appendLine("end")
+            appendLine()
+            appendLine("hook_event(HOOK_CHARACTER_SOUND, function(m, sound)")
+            appendLine("    if not CSloaded then return end")
+            appendLine("    if _G.charSelect.character_get_voice(m) == VOICETABLE_${symUpper} then")
+            appendLine("        return _G.charSelect.voice.sound(m, sound)")
+            appendLine("    end")
+            appendLine("end)")
+            appendLine()
+            appendLine("hook_event(HOOK_MARIO_UPDATE, function(m)")
+            appendLine("    if not CSloaded then return end")
+            appendLine("    if _G.charSelect.character_get_voice(m) == VOICETABLE_${symUpper} then")
+            appendLine("        _G.charSelect.voice.snore(m)")
+            appendLine("    end")
+            appendLine("end)")
+            appendLine()
+            appendLine("hook_event(HOOK_ON_MODS_LOADED, on_character_select_load)")
+        }
+    }
+
+    /**
+     * Produces a real ZIP archive (saved either as .zip or DynOS-compatible .bin pack).
+     */
+    fun encodeBundleZip(project: StudioProject, bigEndian: Boolean = true, includeVoices: Boolean = true): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            val sources = generateSourceFiles(project)
+            sources.forEach { (path, content) ->
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            // Include compiled binary asset alongside C/Lua
+            if (project.type == ProjectType.LEVEL) {
+                zip.putNextEntry(ZipEntry("levels/${project.symbolName}/${project.symbolName}.lvl"))
+                zip.write(encodeLevelBinary(project, bigEndian))
+                zip.closeEntry()
+            } else if (project.actor != null && project.type != ProjectType.VOICE_PACK) {
+                zip.putNextEntry(ZipEntry("actors/${project.symbolName}/${project.symbolName}_geo.bin"))
+                zip.write(encodeActorBinary(project, bigEndian))
+                zip.closeEntry()
+            }
+            // Include synthesized or imported voice audio clips
+            if (includeVoices && project.actor != null) {
+                project.actor.voicePack.slots.filter { it.enabled }.forEach { slot ->
+                    val audioBytes = VoiceSynthEngine.exportSlotBytes(slot)
+                    zip.putNextEntry(ZipEntry("sound/${project.symbolName}_${slot.exportFileName}"))
+                    zip.write(audioBytes)
+                    zip.closeEntry()
+                }
+            }
+            // Include lossless project manifest for round-tripping
+            zip.putNextEntry(ZipEntry("coopforge_project.json"))
+            zip.write(StudioJson.encodeProject(project).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    fun formatHexDump(bytes: ByteArray, maxBytes: Int = 256): String {
+        val limit = minOf(bytes.size, maxBytes)
+        return buildString {
+            for (offset in 0 until limit step 16) {
+                append(offset.toString(16).uppercase().padStart(4, '0'))
+                append("  ")
+                val rowEnd = minOf(offset + 16, limit)
+                for (i in offset until offset + 16) {
+                    if (i < rowEnd) {
+                        append((bytes[i].toInt() and 0xFF).toString(16).uppercase().padStart(2, '0'))
+                    } else {
+                        append("  ")
+                    }
+                    append(' ')
+                }
+                append(" ")
+                for (i in offset until rowEnd) {
+                    val c = bytes[i].toInt() and 0xFF
+                    append(if (c in 32..126) c.toChar() else '.')
+                }
+                appendLine()
+            }
+            if (bytes.size > limit) {
+                appendLine("... (${bytes.size - limit} more bytes)")
+            }
+        }
+    }
+}

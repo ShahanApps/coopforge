@@ -1,0 +1,297 @@
+package com.example.ai
+
+import android.util.Log
+import com.example.data.AnimationClip
+import com.example.data.GeoNode
+import com.example.data.Keyframe
+import com.example.data.LevelObject
+import com.example.data.SurfaceType
+import com.example.data.TerrainPlatform
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "GeminiModdingRepo"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_PHRASES = listOf(
+    "unavailable", "overloaded", "high demand", "resource exhausted",
+    "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+)
+
+data class GeneratedLevelPatch(
+    val summary: String,
+    val platforms: List<TerrainPlatform>,
+    val objects: List<LevelObject>
+)
+
+data class GeneratedAnimPatch(
+    val summary: String,
+    val clipName: String,
+    val loopEnd: Int,
+    val keyframesByBoneName: Map<String, List<Keyframe>>
+)
+
+class GeminiModdingRepository {
+    private val systemText = content {
+        text(
+            "You are an expert sm64coopdx modding engineer. Keep responses concise, accurate, " +
+                "and focused on Super Mario 64 level scripts, geo layouts, skeletal animations, " +
+                "Character Select ([CS]) Lua APIs (_G.charSelect.character_add, VOICETABLE), and " +
+                "N64 Fast64 conventions."
+        )
+    }
+
+    private val levelPatchSchema = Schema.obj(
+        properties = mapOf(
+            "summary" to Schema.string(description = "One-line summary of the generated layout"),
+            "platforms" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "name" to Schema.string(),
+                        "x" to Schema.integer(),
+                        "y" to Schema.integer(),
+                        "z" to Schema.integer(),
+                        "width" to Schema.integer(),
+                        "height" to Schema.integer(),
+                        "depth" to Schema.integer(),
+                        "surface" to Schema.enumeration(listOf("DEFAULT", "GRASS", "SLIPPERY", "BURNING", "WATER", "SAND"))
+                    )
+                )
+            ),
+            "objects" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "name" to Schema.string(),
+                        "modelId" to Schema.string(),
+                        "behavior" to Schema.string(),
+                        "x" to Schema.integer(),
+                        "y" to Schema.integer(),
+                        "z" to Schema.integer()
+                    )
+                )
+            )
+        )
+    )
+
+    private val animPatchSchema = Schema.obj(
+        properties = mapOf(
+            "summary" to Schema.string(),
+            "clipName" to Schema.string(description = "C-safe snake_case name starting with anim_"),
+            "loopEnd" to Schema.integer(description = "Frame count between 12 and 90"),
+            "tracks" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "boneName" to Schema.string(),
+                        "keys" to Schema.array(
+                            items = Schema.obj(
+                                properties = mapOf(
+                                    "frame" to Schema.integer(),
+                                    "rx" to Schema.double(),
+                                    "ry" to Schema.double(),
+                                    "rz" to Schema.double(),
+                                    "ty" to Schema.double()
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    )
+
+    private fun chatModel(name: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = name,
+            systemInstruction = systemText,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
+            }
+        )
+
+    private fun jsonModel(name: String, level: ThinkingLevel, schema: Schema): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = name,
+            systemInstruction = systemText,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
+            }
+        )
+
+    private val primaryChat by lazy { chatModel("gemini-4-hydrogen", ThinkingLevel.LOW) }
+    private val fallbackChat by lazy { chatModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
+
+    private val primaryLevel by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, levelPatchSchema) }
+    private val fallbackLevel by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, levelPatchSchema) }
+
+    private val primaryAnim by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, animPatchSchema) }
+    private val fallbackAnim by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, animPatchSchema) }
+
+    private fun isTransient(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransient(e)) throw e
+            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    suspend fun streamAnswer(prompt: String, onDelta: (String) -> Unit): String =
+        runWithFallback(primaryChat, fallbackChat) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val d = chunk.text
+                if (!d.isNullOrEmpty()) {
+                    sb.append(d)
+                    onDelta(sb.toString())
+                }
+            }
+            sb.toString()
+        }
+
+    suspend fun generateLevelLayout(description: String): GeneratedLevelPatch {
+        val rawJson = runWithFallback(primaryLevel, fallbackLevel) { model ->
+            val prompt = "Design a compact SM64 stage matching: \"$description\". " +
+                "Keep coordinates between -1200 and 1200, Y between -100 and 800. " +
+                "Create 2-5 platforms and 4-10 SM64 objects (e.g. MODEL_YELLOW_COIN/bhvYellowCoin, MODEL_STAR/bhvStar, MODEL_GOOMBA/bhvGoomba, MODEL_EXCLAMATION_BOX/bhvExclamationBox)."
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
+            sb.toString()
+        }
+        val o = JSONObject(rawJson)
+        val platforms = mutableListOf<TerrainPlatform>()
+        o.optJSONArray("platforms")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONObject(i)
+                val surf = runCatching { SurfaceType.valueOf(p.optString("surface", "DEFAULT")) }
+                    .getOrDefault(SurfaceType.DEFAULT)
+                platforms += TerrainPlatform(
+                    name = p.optString("name", "Platform ${i + 1}"),
+                    x = p.optInt("x", 0).toFloat(),
+                    y = p.optInt("y", 0).toFloat(),
+                    z = p.optInt("z", 0).toFloat(),
+                    width = p.optInt("width", 460).coerceIn(160, 1400).toFloat(),
+                    height = p.optInt("height", 70).coerceIn(30, 300).toFloat(),
+                    depth = p.optInt("depth", 460).coerceIn(160, 1400).toFloat(),
+                    surface = surf,
+                    colorArgb = surf.defaultColor
+                )
+            }
+        }
+        val objs = mutableListOf<LevelObject>()
+        o.optJSONArray("objects")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                objs += LevelObject(
+                    name = item.optString("name", "Obj ${i + 1}"),
+                    modelId = item.optString("modelId", "MODEL_YELLOW_COIN"),
+                    behavior = item.optString("behavior", "bhvYellowCoin"),
+                    x = item.optInt("x", 0).toFloat(),
+                    y = item.optInt("y", 120).toFloat(),
+                    z = item.optInt("z", 0).toFloat()
+                )
+            }
+        }
+        return GeneratedLevelPatch(
+            summary = o.optString("summary", "Generated SM64 layout"),
+            platforms = platforms,
+            objects = objs
+        )
+    }
+
+    suspend fun generateAnimation(description: String, bones: List<GeoNode>): GeneratedAnimPatch {
+        val boneNames = bones.joinToString(", ") { it.name }
+        val rawJson = runWithFallback(primaryAnim, fallbackAnim) { model ->
+            val prompt = "Create an SM64 skeletal keyframe animation for: \"$description\". " +
+                "Available bone names: [$boneNames]. Angles rx/ry/rz are in degrees (-180..180), ty is vertical offset (-40..80). " +
+                "Include 3 to 5 keyframes per active bone ending smoothly at loopEnd."
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
+            sb.toString()
+        }
+        val o = JSONObject(rawJson)
+        val map = mutableMapOf<String, List<Keyframe>>()
+        o.optJSONArray("tracks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                val bName = t.optString("boneName")
+                val keys = mutableListOf<Keyframe>()
+                t.optJSONArray("keys")?.let { kArr ->
+                    for (j in 0 until kArr.length()) {
+                        val k = kArr.getJSONObject(j)
+                        keys += Keyframe(
+                            frame = k.optInt("frame", 0).coerceIn(0, 120),
+                            rx = k.optDouble("rx", 0.0).toFloat(),
+                            ry = k.optDouble("ry", 0.0).toFloat(),
+                            rz = k.optDouble("rz", 0.0).toFloat(),
+                            ty = k.optDouble("ty", 0.0).toFloat()
+                        )
+                    }
+                }
+                if (keys.isNotEmpty()) map[bName] = keys.sortedBy { it.frame }
+            }
+        }
+        return GeneratedAnimPatch(
+            summary = o.optString("summary", "Generated animation"),
+            clipName = o.optString("clipName", "anim_ai_motion"),
+            loopEnd = o.optInt("loopEnd", 32).coerceIn(12, 90),
+            keyframesByBoneName = map
+        )
+    }
+
+    fun patchToClip(patch: GeneratedAnimPatch, bones: List<GeoNode>): AnimationClip {
+        val tracks = mutableMapOf<String, List<Keyframe>>()
+        patch.keyframesByBoneName.forEach { (bName, keys) ->
+            val match = bones.firstOrNull { it.name.equals(bName, ignoreCase = true) }
+                ?: bones.firstOrNull { it.name.contains(bName, ignoreCase = true) }
+            if (match != null) {
+                tracks[match.id] = keys.sortedBy { it.frame }
+            }
+        }
+        return AnimationClip(
+            name = com.example.data.sanitizeSymbolName(patch.clipName, "anim_ai"),
+            loopEnd = patch.loopEnd,
+            tracks = tracks
+        )
+    }
+}

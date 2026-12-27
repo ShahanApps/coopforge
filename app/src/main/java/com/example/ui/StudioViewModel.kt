@@ -1,0 +1,618 @@
+package com.example.ui
+
+import android.app.Application
+import android.util.Base64
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiModdingRepository
+import com.example.ai.GeneratedAnimPatch
+import com.example.ai.GeneratedLevelPatch
+import com.example.audio.VoiceSynthEngine
+import com.example.codec.Sm64Codecs
+import com.example.codec.Sm64Importer
+import com.example.data.ActorDocument
+import com.example.data.AnimationClip
+import com.example.data.CharSelectConfig
+import com.example.data.GeoNode
+import com.example.data.Keyframe
+import com.example.data.LevelDocument
+import com.example.data.LevelObject
+import com.example.data.MotionPreset
+import com.example.data.ProjectRepository
+import com.example.data.ProjectType
+import com.example.data.StarterTemplate
+import com.example.data.StudioDatabase
+import com.example.data.StudioPreferences
+import com.example.data.StudioProject
+import com.example.data.StudioSettings
+import com.example.data.StudioTemplates
+import com.example.data.TerrainPlatform
+import com.example.data.VoicePreset
+import com.example.data.VoiceSlot
+import com.example.data.WarpNode
+import com.example.data.newId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val TAG = "StudioViewModel"
+
+enum class StudioDestination {
+    HUB,
+    EDITOR,
+    SETTINGS
+}
+
+enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
+    LEVEL_BINARY("Raw .lvl Binary", "lvl", "application/octet-stream"),
+    ACTOR_BINARY("Raw .bin Binary", "bin", "application/octet-stream"),
+    DYNOS_BIN_ZIP("DynOS Pack (.bin ZIP)", "bin", "application/octet-stream"),
+    C_SOURCE_ZIP("C Source + Lua (.zip)", "zip", "application/zip"),
+    CHAR_SELECT_MOD("Char Select Mod (.zip)", "zip", "application/zip"),
+    PROJECT_JSON("Studio Project (.json)", "json", "application/json")
+}
+
+sealed interface GeminiUiState {
+    data object Idle : GeminiUiState
+    data object Loading : GeminiUiState
+    data class Streaming(val text: String) : GeminiUiState
+    data class TextSuccess(val text: String) : GeminiUiState
+    data class LevelReady(val patch: GeneratedLevelPatch) : GeminiUiState
+    data class AnimReady(val patch: GeneratedAnimPatch) : GeminiUiState
+    data class Error(val message: String) : GeminiUiState
+}
+
+data class PendingExport(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = ProjectRepository(StudioDatabase.getInstance(application).projectDao())
+    private val preferences = StudioPreferences(application)
+    private val geminiRepo = GeminiModdingRepository()
+
+    val projects: StateFlow<List<StudioProject>> = repository.projects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<StudioSettings> = preferences.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioSettings())
+
+    private val _destination = MutableStateFlow(StudioDestination.HUB)
+    val destination: StateFlow<StudioDestination> = _destination.asStateFlow()
+
+    private val _activeFilter = MutableStateFlow<ProjectType?>(null)
+    val activeFilter: StateFlow<ProjectType?> = _activeFilter.asStateFlow()
+
+    private val _activeProject = MutableStateFlow<StudioProject?>(null)
+    val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
+
+    private val _selectedObjectId = MutableStateFlow<String?>(null)
+    val selectedObjectId: StateFlow<String?> = _selectedObjectId.asStateFlow()
+
+    private val _selectedPlatformId = MutableStateFlow<String?>(null)
+    val selectedPlatformId: StateFlow<String?> = _selectedPlatformId.asStateFlow()
+
+    private val _selectedNodeId = MutableStateFlow<String?>(null)
+    val selectedNodeId: StateFlow<String?> = _selectedNodeId.asStateFlow()
+
+    private val _copiedPose = MutableStateFlow<Keyframe?>(null)
+    val copiedPose: StateFlow<Keyframe?> = _copiedPose.asStateFlow()
+
+    // Animation playback
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _currentFrame = MutableStateFlow(0f)
+    val currentFrame: StateFlow<Float> = _currentFrame.asStateFlow()
+
+    private val _playbackSpeed = MutableStateFlow(1f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
+
+    private val _showOnionSkin = MutableStateFlow(false)
+    val showOnionSkin: StateFlow<Boolean> = _showOnionSkin.asStateFlow()
+
+    private val _autoKey = MutableStateFlow(true)
+    val autoKey: StateFlow<Boolean> = _autoKey.asStateFlow()
+
+    // Dialogs & sheets
+    private val _showNewDialog = MutableStateFlow(false)
+    val showNewDialog: StateFlow<Boolean> = _showNewDialog.asStateFlow()
+
+    private val _exportTarget = MutableStateFlow<StudioProject?>(null)
+    val exportTarget: StateFlow<StudioProject?> = _exportTarget.asStateFlow()
+
+    private val _showApkGuide = MutableStateFlow(false)
+    val showApkGuide: StateFlow<Boolean> = _showApkGuide.asStateFlow()
+
+    private val _showGeminiSheet = MutableStateFlow(false)
+    val showGeminiSheet: StateFlow<Boolean> = _showGeminiSheet.asStateFlow()
+
+    private val _geminiState = MutableStateFlow<GeminiUiState>(GeminiUiState.Idle)
+    val geminiState: StateFlow<GeminiUiState> = _geminiState.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _pendingExport = MutableStateFlow<PendingExport?>(null)
+    val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
+
+    private val _pendingVoiceImportSlot = MutableStateFlow<String?>(null)
+    val pendingVoiceImportSlot: StateFlow<String?> = _pendingVoiceImportSlot.asStateFlow()
+
+    private val undoStack = ArrayDeque<StudioProject>()
+    private val redoStack = ArrayDeque<StudioProject>()
+    private var playbackJob: Job? = null
+    private var saveJob: Job? = null
+
+    fun setDestination(dest: StudioDestination) {
+        if (dest != StudioDestination.EDITOR) stopPlayback()
+        _destination.value = dest
+    }
+
+    fun setFilter(type: ProjectType?) { _activeFilter.value = type }
+    fun setShowNewDialog(show: Boolean) { _showNewDialog.value = show }
+    fun setExportTarget(project: StudioProject?) { _exportTarget.value = project }
+    fun setShowApkGuide(show: Boolean) { _showApkGuide.value = show }
+    fun setShowGeminiSheet(show: Boolean) {
+        _showGeminiSheet.value = show
+        if (!show) _geminiState.value = GeminiUiState.Idle
+    }
+    fun clearSnackbar() { _snackbarMessage.value = null }
+    fun clearPendingExport() { _pendingExport.value = null }
+    fun selectObject(id: String?) { _selectedObjectId.value = id }
+    fun selectPlatform(id: String?) { _selectedPlatformId.value = id }
+    fun selectNode(id: String?) { _selectedNodeId.value = id }
+    fun setPlaybackSpeed(speed: Float) { _playbackSpeed.value = speed }
+    fun toggleOnionSkin() { _showOnionSkin.value = !_showOnionSkin.value }
+    fun toggleAutoKey() { _autoKey.value = !_autoKey.value }
+    fun requestVoiceImport(soundConst: String) { _pendingVoiceImportSlot.value = soundConst }
+    fun clearVoiceImportSlot() { _pendingVoiceImportSlot.value = null }
+
+    fun createProject(name: String, symbol: String, template: StarterTemplate) {
+        val created = StudioTemplates.buildProject(name, symbol, template)
+        viewModelScope.launch {
+            repository.save(created)
+            openProject(created)
+            _showNewDialog.value = false
+            _snackbarMessage.value = "Created ${created.name}"
+        }
+    }
+
+    fun openProject(project: StudioProject) {
+        undoStack.clear()
+        redoStack.clear()
+        stopPlayback()
+        _activeProject.value = project
+        _selectedObjectId.value = project.level?.objects?.firstOrNull()?.id
+        _selectedPlatformId.value = project.level?.platforms?.firstOrNull()?.id
+        _selectedNodeId.value = project.actor?.geoNodes?.firstOrNull { it.meshShape.name != "NONE" }?.id
+            ?: project.actor?.geoNodes?.firstOrNull()?.id
+        _currentFrame.value = 0f
+        _destination.value = StudioDestination.EDITOR
+    }
+
+    fun duplicateProject(project: StudioProject) {
+        val copy = project.copy(
+            id = newId(),
+            name = "${project.name} Copy",
+            symbolName = "${project.symbolName}_copy",
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.save(copy)
+            _snackbarMessage.value = "Duplicated ${project.name}"
+        }
+    }
+
+    fun deleteProject(project: StudioProject) {
+        viewModelScope.launch {
+            repository.delete(project.id)
+            if (_activeProject.value?.id == project.id) {
+                _activeProject.value = null
+                _destination.value = StudioDestination.HUB
+            }
+            _snackbarMessage.value = "Deleted ${project.name}"
+        }
+    }
+
+    private fun updateActive(transform: (StudioProject) -> StudioProject) {
+        val current = _activeProject.value ?: return
+        val next = transform(current).copy(updatedAt = System.currentTimeMillis())
+        if (undoStack.size > 30) undoStack.removeFirst()
+        undoStack.addLast(current)
+        redoStack.clear()
+        _activeProject.value = next
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(250)
+            repository.save(next)
+        }
+    }
+
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        _activeProject.value?.let { redoStack.addLast(it) }
+        _activeProject.value = prev
+        viewModelScope.launch { repository.save(prev) }
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        _activeProject.value?.let { undoStack.addLast(it) }
+        _activeProject.value = next
+        viewModelScope.launch { repository.save(next) }
+    }
+
+    // ---------- Level mutations ----------
+    fun updateLevel(transform: (LevelDocument) -> LevelDocument) {
+        updateActive { p -> p.copy(level = transform(p.level ?: LevelDocument())) }
+    }
+
+    fun addLevelObject(obj: LevelObject) {
+        updateLevel { it.copy(objects = it.objects + obj) }
+        _selectedObjectId.value = obj.id
+    }
+
+    fun updateLevelObject(obj: LevelObject) {
+        updateLevel { l -> l.copy(objects = l.objects.map { if (it.id == obj.id) obj else it }) }
+    }
+
+    fun deleteLevelObject(id: String) {
+        updateLevel { l -> l.copy(objects = l.objects.filterNot { it.id == id }) }
+        if (_selectedObjectId.value == id) _selectedObjectId.value = null
+    }
+
+    fun addPlatform(platform: TerrainPlatform) {
+        updateLevel { it.copy(platforms = it.platforms + platform) }
+        _selectedPlatformId.value = platform.id
+    }
+
+    fun updatePlatform(platform: TerrainPlatform) {
+        updateLevel { l -> l.copy(platforms = l.platforms.map { if (it.id == platform.id) platform else it }) }
+    }
+
+    fun deletePlatform(id: String) {
+        updateLevel { l -> l.copy(platforms = l.platforms.filterNot { it.id == id }) }
+        if (_selectedPlatformId.value == id) _selectedPlatformId.value = null
+    }
+
+    fun addWarp(warp: WarpNode) {
+        updateLevel { it.copy(warps = it.warps + warp) }
+    }
+
+    fun deleteWarp(index: Int) {
+        updateLevel { l -> l.copy(warps = l.warps.filterIndexed { i, _ -> i != index }) }
+    }
+
+    // ---------- Actor & Geo mutations ----------
+    fun updateActor(transform: (ActorDocument) -> ActorDocument) {
+        updateActive { p -> p.copy(actor = transform(p.actor ?: ActorDocument())) }
+    }
+
+    fun addGeoNode(node: GeoNode) {
+        updateActor { it.copy(geoNodes = it.geoNodes + node) }
+        _selectedNodeId.value = node.id
+    }
+
+    fun updateGeoNode(node: GeoNode) {
+        updateActor { a -> a.copy(geoNodes = a.geoNodes.map { if (it.id == node.id) node else it }) }
+    }
+
+    fun deleteGeoNode(id: String) {
+        updateActor { a ->
+            val remaining = a.geoNodes.filterNot { it.id == id || it.parentId == id }
+            a.copy(geoNodes = remaining)
+        }
+        if (_selectedNodeId.value == id) _selectedNodeId.value = null
+    }
+
+    // ---------- Animation mutations ----------
+    fun selectAnimationClip(clipId: String) {
+        updateActor { it.copy(activeAnimId = clipId) }
+        _currentFrame.value = 0f
+    }
+
+    fun addAnimationClip(preset: MotionPreset) {
+        val actor = _activeProject.value?.actor ?: return
+        val clip = StudioTemplates.buildMotionClip(actor.geoNodes, preset)
+        updateActor { it.copy(animations = it.animations + clip, activeAnimId = clip.id) }
+        _currentFrame.value = 0f
+    }
+
+    fun updateActiveClip(transform: (AnimationClip) -> AnimationClip) {
+        updateActor { a ->
+            val id = a.activeAnimId ?: a.animations.firstOrNull()?.id ?: return@updateActor a
+            a.copy(animations = a.animations.map { if (it.id == id) transform(it) else it })
+        }
+    }
+
+    fun setKeyframeForSelected(nodeId: String, key: Keyframe) {
+        updateActiveClip { clip ->
+            val existing = clip.tracks[nodeId].orEmpty().filterNot { it.frame == key.frame }
+            val updated = (existing + key).sortedBy { it.frame }
+            clip.copy(tracks = clip.tracks + (nodeId to updated))
+        }
+    }
+
+    fun deleteKeyframe(nodeId: String, frame: Int) {
+        updateActiveClip { clip ->
+            val updated = clip.tracks[nodeId].orEmpty().filterNot { it.frame == frame }
+            clip.copy(tracks = clip.tracks + (nodeId to updated))
+        }
+    }
+
+    fun copyPose(key: Keyframe) { _copiedPose.value = key }
+
+    fun pastePose(nodeId: String, frame: Int) {
+        val p = _copiedPose.value ?: return
+        setKeyframeForSelected(nodeId, p.copy(frame = frame))
+    }
+
+    fun mirrorPose(nodeId: String, key: Keyframe) {
+        setKeyframeForSelected(nodeId, key.copy(ry = -key.ry, rz = -key.rz, tx = -key.tx))
+    }
+
+    fun scrubTo(frame: Float) {
+        val clip = _activeProject.value?.actor?.let { a -> a.animations.firstOrNull { it.id == a.activeAnimId } ?: a.animations.firstOrNull() }
+        val maxF = (clip?.loopEnd ?: 30).toFloat()
+        _currentFrame.value = frame.coerceIn(0f, maxF)
+    }
+
+    fun togglePlayback() {
+        if (_isPlaying.value) {
+            stopPlayback()
+        } else {
+            _isPlaying.value = true
+            playbackJob = viewModelScope.launch {
+                while (_isPlaying.value) {
+                    val clip = _activeProject.value?.actor?.let { a ->
+                        a.animations.firstOrNull { it.id == a.activeAnimId } ?: a.animations.firstOrNull()
+                    }
+                    if (clip == null) {
+                        stopPlayback()
+                        break
+                    }
+                    val noLoop = (clip.flags and com.example.data.AnimFlags.NOLOOP) != 0
+                    val next = _currentFrame.value + _playbackSpeed.value
+                    if (next > clip.loopEnd) {
+                        if (noLoop) {
+                            _currentFrame.value = clip.loopEnd.toFloat()
+                            stopPlayback()
+                            break
+                        } else {
+                            _currentFrame.value = clip.loopStart.toFloat()
+                        }
+                    } else {
+                        _currentFrame.value = next
+                    }
+                    delay(33L)
+                }
+            }
+        }
+    }
+
+    fun stopPlayback() {
+        _isPlaying.value = false
+        playbackJob?.cancel()
+        playbackJob = null
+    }
+
+    // ---------- Voices & Char Select ----------
+    fun applyVoicePreset(preset: VoicePreset) {
+        updateActor { it.copy(voicePack = StudioTemplates.applyVoicePreset(it.voicePack, preset)) }
+        _snackbarMessage.value = "Applied ${preset.label} voice preset"
+    }
+
+    fun updateVoiceSlot(slot: VoiceSlot) {
+        updateActor { a ->
+            a.copy(
+                voicePack = a.voicePack.copy(
+                    slots = a.voicePack.slots.map { if (it.soundConst == slot.soundConst) slot else it }
+                )
+            )
+        }
+    }
+
+    fun previewVoice(slot: VoiceSlot) {
+        viewModelScope.launch {
+            VoiceSynthEngine.playPreview(slot.synth)
+        }
+    }
+
+    fun importVoiceAudioBytes(soundConst: String, fileName: String, bytes: ByteArray) {
+        if (bytes.size > 1_500_000) {
+            _snackbarMessage.value = "Audio clip too large (max 1.5 MB per slot)."
+            return
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        updateActor { a ->
+            a.copy(
+                voicePack = a.voicePack.copy(
+                    slots = a.voicePack.slots.map {
+                        if (it.soundConst == soundConst) it.copy(
+                            enabled = true,
+                            customFileName = fileName,
+                            customAudioBase64 = b64
+                        ) else it
+                    }
+                )
+            )
+        }
+        _snackbarMessage.value = "Attached $fileName to $soundConst"
+    }
+
+    fun updateCharSelect(config: CharSelectConfig) {
+        updateActor { it.copy(charSelect = config) }
+    }
+
+    // ---------- Import & Export ----------
+    fun prepareExport(project: StudioProject, format: ExportFormat, bigEndian: Boolean, includeVoices: Boolean) {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.Default) {
+                when (format) {
+                    ExportFormat.LEVEL_BINARY -> Sm64Codecs.encodeLevelBinary(project, bigEndian)
+                    ExportFormat.ACTOR_BINARY -> Sm64Codecs.encodeActorBinary(project, bigEndian)
+                    ExportFormat.DYNOS_BIN_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices)
+                    ExportFormat.C_SOURCE_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices)
+                    ExportFormat.CHAR_SELECT_MOD -> Sm64Codecs.encodeBundleZip(
+                        project.copy(type = ProjectType.CHAR_SELECT),
+                        bigEndian,
+                        includeVoices = true
+                    )
+                    ExportFormat.PROJECT_JSON -> com.example.data.StudioJson.encodeProject(project).toByteArray(Charsets.UTF_8)
+                }
+            }
+            val fileName = when (format) {
+                ExportFormat.CHAR_SELECT_MOD -> "cs_${project.symbolName}.zip"
+                ExportFormat.DYNOS_BIN_ZIP -> "${project.symbolName}_dynos.bin"
+                else -> "${project.symbolName}.${format.extension}"
+            }
+            _pendingExport.value = PendingExport(fileName, format.mimeType, bytes)
+        }
+    }
+
+    fun reportExportResult(success: Boolean, fileName: String, byteCount: Int) {
+        _pendingExport.value = null
+        _exportTarget.value = null
+        _snackbarMessage.value = if (success) {
+            "Exported $fileName (${"%.1f".format(byteCount / 1024.0)} KB)"
+        } else {
+            "Export cancelled or failed."
+        }
+    }
+
+    fun importFileBytes(fileName: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) { Sm64Importer.importFromBytes(fileName, bytes) }
+            result.onSuccess { imported ->
+                repository.save(imported)
+                openProject(imported)
+                _snackbarMessage.value = "Imported ${imported.name} (${bytes.size} bytes)"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Import failed: ${err.localizedMessage ?: "Unsupported file"}"
+            }
+        }
+    }
+
+    // ---------- Settings ----------
+    fun setGeminiEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setGeminiEnabled(enabled)
+            if (!enabled) _showGeminiSheet.value = false
+        }
+    }
+
+    fun setDefaultBigEndian(bigEndian: Boolean) {
+        viewModelScope.launch { preferences.setDefaultBigEndian(bigEndian) }
+    }
+
+    fun setDefaultDynosZip(dynosZip: Boolean) {
+        viewModelScope.launch { preferences.setDefaultDynosZip(dynosZip) }
+    }
+
+    fun setShowGrid(show: Boolean) {
+        viewModelScope.launch { preferences.setShowGrid(show) }
+    }
+
+    fun setShowAxes(show: Boolean) {
+        viewModelScope.launch { preferences.setShowAxes(show) }
+    }
+
+    // ---------- Optional Gemini Actions ----------
+    fun askGeminiChat(prompt: String) {
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val result = geminiRepo.streamAnswer(prompt) { partial ->
+                    _geminiState.value = GeminiUiState.Streaming(partial)
+                }
+                _geminiState.value = if (result.isNotBlank()) {
+                    GeminiUiState.TextSuccess(result)
+                } else {
+                    GeminiUiState.Error("Gemini returned an empty response.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini chat timed out", e)
+                _geminiState.value = GeminiUiState.Error("Request timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini chat failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Gemini request failed.")
+            }
+        }
+    }
+
+    fun generateLevelWithGemini(prompt: String) {
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val patch = geminiRepo.generateLevelLayout(prompt)
+                _geminiState.value = GeminiUiState.LevelReady(patch)
+            } catch (e: TimeoutCancellationException) {
+                _geminiState.value = GeminiUiState.Error("Level generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini level gen failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Level generation failed.")
+            }
+        }
+    }
+
+    fun generateAnimWithGemini(prompt: String) {
+        val bones = _activeProject.value?.actor?.geoNodes ?: return
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val patch = geminiRepo.generateAnimation(prompt, bones)
+                _geminiState.value = GeminiUiState.AnimReady(patch)
+            } catch (e: TimeoutCancellationException) {
+                _geminiState.value = GeminiUiState.Error("Animation generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini anim gen failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Animation generation failed.")
+            }
+        }
+    }
+
+    fun applyLevelPatch(patch: GeneratedLevelPatch) {
+        updateLevel { lvl ->
+            lvl.copy(
+                platforms = lvl.platforms + patch.platforms,
+                objects = lvl.objects + patch.objects
+            )
+        }
+        _showGeminiSheet.value = false
+        _geminiState.value = GeminiUiState.Idle
+        _snackbarMessage.value = "Applied ${patch.platforms.size} platforms & ${patch.objects.size} objects"
+    }
+
+    fun applyAnimPatch(patch: GeneratedAnimPatch) {
+        val actor = _activeProject.value?.actor ?: return
+        val clip = geminiRepo.patchToClip(patch, actor.geoNodes)
+        updateActor { it.copy(animations = it.animations + clip, activeAnimId = clip.id) }
+        _currentFrame.value = 0f
+        _showGeminiSheet.value = false
+        _geminiState.value = GeminiUiState.Idle
+        _snackbarMessage.value = "Added generated animation '${clip.name}'"
+    }
+}
