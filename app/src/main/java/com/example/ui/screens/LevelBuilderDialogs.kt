@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +66,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.codec.AssetUpscaler
 import com.example.data.LevelDocument
 import com.example.data.NoSmoothZone
+import com.example.data.VanillaCategory
 import com.example.data.VanillaLevelPreset
 import com.example.data.VanillaLevelPresets
 import com.example.ui.theme.StudioAmber
@@ -83,32 +87,91 @@ fun VanillaLevelsDialog(
     onImportPreset: (VanillaLevelPreset) -> Unit
 ) {
     var selected by remember { mutableStateOf(VanillaLevelPresets.all.first()) }
+    var activeCategory by remember { mutableStateOf<VanillaCategory?>(null) }
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(activeCategory, query) {
+        VanillaLevelPresets.all.filter { p ->
+            val catOk = activeCategory == null || p.category == activeCategory
+            val q = query.trim().lowercase()
+            val qOk = q.isEmpty() ||
+                p.name.lowercase().contains(q) ||
+                p.courseCode.lowercase().contains(q) ||
+                p.levelId.lowercase().contains(q)
+            catOk && qOk
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isHorizontal) 0.88f else 0.94f)
-                .heightIn(max = if (isHorizontal) 365.dp else 600.dp)
+                .fillMaxWidth(if (isHorizontal) 0.92f else 0.95f)
+                .heightIn(max = if (isHorizontal) 372.dp else 640.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(StudioSlate)
                 .border(1.dp, StudioCyan.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan)
                     Column {
-                        Text("Import Vanilla SM64 Level", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
-                        Text("Editable course layouts ready for Mario Builder 64 & 2-stage upscaling", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                        Text("All Vanilla SM64 Levels (${VanillaLevelPresets.all.size})", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary, maxLines = 1)
+                        Text("15 main courses · 4 castle · 6 Bowser · 3 cap · 4 secret/hub", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary, maxLines = 1)
                     }
+                }
+                if (isHorizontal) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search course...") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.width(200.dp).testTag("vanilla_search_input")
+                    )
+                    Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
+                }
+            }
+
+            if (!isHorizontal) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search course (e.g. Rainbow, C15, Bowser)...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("vanilla_search_input")
+                )
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = activeCategory == null,
+                        onClick = { activeCategory = null },
+                        label = { Text("All (${VanillaLevelPresets.all.size})") },
+                        modifier = Modifier.testTag("vanilla_cat_all")
+                    )
+                }
+                items(VanillaCategory.entries) { cat ->
+                    FilterChip(
+                        selected = activeCategory == cat,
+                        onClick = { activeCategory = if (activeCategory == cat) null else cat },
+                        label = { Text(cat.label) },
+                        modifier = Modifier.testTag("vanilla_cat_${cat.name.lowercase()}")
+                    )
                 }
             }
 
@@ -116,10 +179,10 @@ fun VanillaLevelsDialog(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(VanillaLevelPresets.all, key = { it.id }) { preset ->
+                    items(filtered, key = { it.id }) { preset ->
                         VanillaPresetCard(
                             preset = preset,
                             selected = preset.id == selected.id,
@@ -130,9 +193,9 @@ fun VanillaLevelsDialog(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    items(VanillaLevelPresets.all, key = { it.id }) { preset ->
+                    items(filtered, key = { it.id }) { preset ->
                         VanillaPresetCard(
                             preset = preset,
                             selected = preset.id == selected.id,
@@ -148,7 +211,7 @@ fun VanillaLevelsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "${selected.levelId} · ${selected.musicSeq}",
+                    "${selected.name} · ${selected.levelId} · ${selected.musicSeq}",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioAmber,
                     maxLines = 1,
