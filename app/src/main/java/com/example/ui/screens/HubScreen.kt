@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -95,6 +96,7 @@ fun HubScreen(
     onNewProject: () -> Unit,
     onImportFile: () -> Unit,
     onPasteCSource: () -> Unit,
+    onImportVanilla: () -> Unit,
     onExportProject: (StudioProject) -> Unit,
     onOpenProject: (StudioProject) -> Unit,
     onDuplicateProject: (StudioProject) -> Unit,
@@ -184,19 +186,38 @@ fun HubScreen(
                         Text("Export", maxLines = 1)
                     }
                 }
-                OutlinedButton(
-                    onClick = onPasteCSource,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
-                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("hub_paste_c_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import C Source Code", maxLines = 1)
+                    OutlinedButton(
+                        onClick = onPasteCSource,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("hub_paste_c_button")
+                    ) {
+                        Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("C Source", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onImportVanilla,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("hub_vanilla_button")
+                    ) {
+                        Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Vanilla", maxLines = 1)
+                    }
                 }
             }
 
@@ -327,19 +348,38 @@ fun HubScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onPasteCSource,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
-                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("hub_paste_c_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import C Source Code", maxLines = 1)
+                    OutlinedButton(
+                        onClick = onPasteCSource,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("hub_paste_c_button")
+                    ) {
+                        Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import C", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onImportVanilla,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("hub_vanilla_button")
+                    ) {
+                        Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Vanilla", maxLines = 1)
+                    }
                 }
             }
             item {

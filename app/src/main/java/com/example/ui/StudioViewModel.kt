@@ -11,6 +11,7 @@ import com.example.ai.GeneratedLevelPatch
 import com.example.ai.GeneratedMovesetPatch
 import com.example.ai.GeneratedTexturePatch
 import com.example.audio.VoiceSynthEngine
+import com.example.codec.AssetUpscaler
 import com.example.codec.Sm64Codecs
 import com.example.codec.Sm64Importer
 import com.example.codec.TextureScriptEngine
@@ -23,6 +24,7 @@ import com.example.data.LevelDocument
 import com.example.data.LevelObject
 import com.example.data.MotionPreset
 import com.example.data.MovesetAction
+import com.example.data.NoSmoothZone
 import com.example.data.ProjectRepository
 import com.example.data.ProjectType
 import com.example.data.StarterTemplate
@@ -33,6 +35,8 @@ import com.example.data.StudioSettings
 import com.example.data.StudioTemplates
 import com.example.data.TerrainPlatform
 import com.example.data.TextureAsset
+import com.example.data.VanillaLevelPreset
+import com.example.data.VanillaLevelPresets
 import com.example.data.VoicePreset
 import com.example.data.VoiceSlot
 import com.example.data.WarpNode
@@ -154,6 +158,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _showImportCDialog = MutableStateFlow(false)
     val showImportCDialog: StateFlow<Boolean> = _showImportCDialog.asStateFlow()
 
+    private val _showVanillaDialog = MutableStateFlow(false)
+    val showVanillaDialog: StateFlow<Boolean> = _showVanillaDialog.asStateFlow()
+
+    private val _showUpscaleDialog = MutableStateFlow(false)
+    val showUpscaleDialog: StateFlow<Boolean> = _showUpscaleDialog.asStateFlow()
+
     private val _geminiState = MutableStateFlow<GeminiUiState>(GeminiUiState.Idle)
     val geminiState: StateFlow<GeminiUiState> = _geminiState.asStateFlow()
 
@@ -181,6 +191,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setExportTarget(project: StudioProject?) { _exportTarget.value = project }
     fun setShowApkGuide(show: Boolean) { _showApkGuide.value = show }
     fun setShowImportCDialog(show: Boolean) { _showImportCDialog.value = show }
+    fun setShowVanillaDialog(show: Boolean) { _showVanillaDialog.value = show }
+    fun setShowUpscaleDialog(show: Boolean) { _showUpscaleDialog.value = show }
     fun setShowGeminiSheet(show: Boolean) {
         _showGeminiSheet.value = show
         if (!show) {
@@ -318,6 +330,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteWarp(index: Int) {
         updateLevel { l -> l.copy(warps = l.warps.filterIndexed { i, _ -> i != index }) }
+    }
+
+    fun addNoSmoothZone(zone: NoSmoothZone) {
+        updateLevel { l -> l.copy(noSmoothZones = l.noSmoothZones + zone) }
+        _snackbarMessage.value = "Added Keep-Sharp zone '${zone.name}'"
+    }
+
+    fun updateNoSmoothZone(zone: NoSmoothZone) {
+        updateLevel { l -> l.copy(noSmoothZones = l.noSmoothZones.map { if (it.id == zone.id) zone else it }) }
+    }
+
+    fun deleteNoSmoothZone(id: String) {
+        updateLevel { l -> l.copy(noSmoothZones = l.noSmoothZones.filterNot { it.id == id }) }
+    }
+
+    fun importVanillaLevel(preset: VanillaLevelPreset) {
+        val project = VanillaLevelPresets.toStudioProject(preset)
+        viewModelScope.launch {
+            repository.save(project)
+            openProject(project)
+            _showVanillaDialog.value = false
+            _snackbarMessage.value = "Imported ${preset.name} (Vanilla)"
+        }
+    }
+
+    fun runLevelUpscale(scaleFactor: Int, enhanceStrength: Float, smoothStrength: Float) {
+        val current = _activeProject.value?.level ?: return
+        val res = AssetUpscaler.upscaleLevel(
+            level = current,
+            scaleFactor = scaleFactor,
+            enhanceStrength = enhanceStrength,
+            smoothStrength = smoothStrength
+        )
+        updateLevel { res.level }
+        _showUpscaleDialog.value = false
+        _snackbarMessage.value = "Upscaled ${scaleFactor}× · ${res.enhancedSurfaces} enhanced · ${res.smoothedPlatforms} smoothed · ${res.protectedPlatforms} kept sharp"
     }
 
     // ---------- Actor & Geo mutations ----------
@@ -742,7 +790,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _currentFrame.value = 0f
         _showGeminiSheet.value = false
         _geminiState.value = GeminiUiState.Idle
-        _snackbarMessage.value = "Added generated animation '${clip.name}'"
+        _snackbarMessage.value = "Added model animation '${clip.name}'"
     }
 
     fun applyTexturePatch(patch: GeneratedTexturePatch) {

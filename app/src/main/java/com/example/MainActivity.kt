@@ -78,6 +78,8 @@ import com.example.ui.screens.LevelEditorScreen
 import com.example.ui.screens.NewProjectDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarterGuideScreen
+import com.example.ui.screens.UpscaleLevelDialog
+import com.example.ui.screens.VanillaLevelsDialog
 import com.example.ui.theme.CoopForgeTheme
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCyan
@@ -127,6 +129,8 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
     val showGeminiSheet by viewModel.showGeminiSheet.collectAsStateWithLifecycle()
     val preferredGeminiMode by viewModel.preferredGeminiMode.collectAsStateWithLifecycle()
     val showImportCDialog by viewModel.showImportCDialog.collectAsStateWithLifecycle()
+    val showVanillaDialog by viewModel.showVanillaDialog.collectAsStateWithLifecycle()
+    val showUpscaleDialog by viewModel.showUpscaleDialog.collectAsStateWithLifecycle()
     val geminiState by viewModel.geminiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
@@ -400,6 +404,7 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                             onNewProject = { viewModel.setShowNewDialog(true) },
                             onImportFile = { importLauncher.launch(arrayOf("*/*")) },
                             onPasteCSource = { viewModel.setShowImportCDialog(true) },
+                            onImportVanilla = { viewModel.setShowVanillaDialog(true) },
                             onExportProject = { viewModel.setExportTarget(it) },
                             onOpenProject = viewModel::openProject,
                             onDuplicateProject = viewModel::duplicateProject,
@@ -430,6 +435,11 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                     onDeletePlatform = viewModel::deletePlatform,
                                     onAddWarp = viewModel::addWarp,
                                     onDeleteWarp = viewModel::deleteWarp,
+                                    onAddNoSmoothZone = viewModel::addNoSmoothZone,
+                                    onUpdateNoSmoothZone = viewModel::updateNoSmoothZone,
+                                    onDeleteNoSmoothZone = viewModel::deleteNoSmoothZone,
+                                    onOpenVanillaImport = { viewModel.setShowVanillaDialog(true) },
+                                    onOpenUpscale = { viewModel.setShowUpscaleDialog(true) },
                                     onUpdateLevel = viewModel::updateLevel
                                 )
                             } else {
@@ -526,6 +536,29 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                 onDismiss = { viewModel.setShowImportCDialog(false) },
                 onImportC = viewModel::importCSourceCode
             )
+        }
+
+        if (showVanillaDialog) {
+            VanillaLevelsDialog(
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setShowVanillaDialog(false) },
+                onImportPreset = viewModel::importVanillaLevel
+            )
+        }
+
+        if (showUpscaleDialog) {
+            activeProject?.level?.let { lvl ->
+                UpscaleLevelDialog(
+                    level = lvl,
+                    selectedPlatformId = selectedPlatformId,
+                    isHorizontal = isHorizontal,
+                    onDismiss = { viewModel.setShowUpscaleDialog(false) },
+                    onAddNoSmoothZone = viewModel::addNoSmoothZone,
+                    onUpdateNoSmoothZone = viewModel::updateNoSmoothZone,
+                    onDeleteNoSmoothZone = viewModel::deleteNoSmoothZone,
+                    onRunUpscale = viewModel::runLevelUpscale
+                )
+            }
         }
 
         exportTarget?.let { target ->

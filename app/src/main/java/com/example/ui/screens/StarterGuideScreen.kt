@@ -100,13 +100,13 @@ private val GUIDE_STEPS = listOf(
     ),
     GuideStep(
         number = 3,
-        title = "Animate & Synthesize Voices",
-        subtitle = "Keyframes + CHAR_SOUND_* SFX",
+        title = "Animate Models & Add Voices",
+        subtitle = "Model bone keyframes + CHAR_SOUND_*",
         icon = Icons.Rounded.PlayCircle,
         accent = StudioAmber,
-        body = "Open the Animate tab to scrub keyframes, toggle onion skinning, copy/mirror poses, and preview looping motions. Then head to Voices to sculpt retro synth SFX or import your own .wav/.ogg clips.",
+        body = "Open the Animate tab inside any Model/Actor project to scrub keyframes on its bones, toggle onion skinning, copy/mirror poses, and preview looping motions. Then head to Voices to sculpt retro synth SFX or import .wav/.ogg clips.",
         tips = listOf(
-            "Built-in presets let you draft Idle, Run, Jump, or Victory clips fast.",
+            "Built-in presets let you draft Idle, Run, Jump, or Victory model clips fast.",
             "Voice clips export directly into sound/*.wav with VOICETABLE Lua."
         )
     ),
@@ -116,7 +116,7 @@ private val GUIDE_STEPS = listOf(
         subtitle = "Paint, code Lua/DSL, or ask Gemini",
         icon = Icons.Rounded.Brush,
         accent = StudioCyan,
-        body = "Use Textures to paint 16x16 emblems visually OR script them with the Texture DSL (exported as real PNG + RGBA16 C arrays). Use Moveset to configure triggers, velocity, and edit sm64coopdx Lua actions directly.",
+        body = "Use Textures to paint 16x16 emblems visually OR script them with the Texture DSL (exported as compact PNG + indexed CI4/CI8 C arrays). Use Moveset to configure triggers, velocity, and edit sm64coopdx Lua actions directly.",
         tips = listOf(
             "Enable optional Gemini in Settings to generate Texture DSL, Moveset Lua, Levels, and Animations.",
             "Every move links cleanly to your animations and voice SFX."

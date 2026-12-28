@@ -11,8 +11,8 @@ enum class ProjectType(
     val extensionHint: String
 ) {
     LEVEL("Level", ".lvl", ".lvl"),
-    ACTOR("Actor / Model", ".bin", ".bin"),
-    ANIMATION("Animation", "ANIM", ".bin"),
+    ACTOR("Model / Actor", ".bin", ".bin"),
+    ANIMATION("Model Anim", "ANIM", ".bin"),
     VOICE_PACK("Voice Pack", "SFX", ".zip"),
     CHAR_SELECT("Char Select Mod", "[CS]", ".zip")
 }
@@ -159,7 +159,32 @@ data class TerrainPlatform(
     val height: Float = 80f,
     val depth: Float = 600f,
     val surface: SurfaceType = SurfaceType.DEFAULT,
-    val colorArgb: Long = SurfaceType.DEFAULT.defaultColor
+    val colorArgb: Long = SurfaceType.DEFAULT.defaultColor,
+    val smoothed: Boolean = false
+)
+
+data class NoSmoothZone(
+    val id: String = newId(),
+    val name: String = "Keep-Sharp Zone",
+    val minX: Float = -350f,
+    val minY: Float = -100f,
+    val minZ: Float = -350f,
+    val maxX: Float = 350f,
+    val maxY: Float = 400f,
+    val maxZ: Float = 350f,
+    val enabled: Boolean = true,
+    val protectTexture: Boolean = true,
+    val protectGeometry: Boolean = true
+)
+
+data class TextureNoSmoothRect(
+    val id: String = newId(),
+    val x: Int = 4,
+    val y: Int = 4,
+    val width: Int = 8,
+    val height: Int = 8,
+    val label: String = "Keep Sharp",
+    val enabled: Boolean = true
 )
 
 data class LevelObject(
@@ -195,7 +220,11 @@ data class LevelDocument(
     val marioYaw: Float = 0f,
     val platforms: List<TerrainPlatform> = emptyList(),
     val objects: List<LevelObject> = emptyList(),
-    val warps: List<WarpNode> = emptyList()
+    val warps: List<WarpNode> = emptyList(),
+    val noSmoothZones: List<NoSmoothZone> = emptyList(),
+    val upscaleFactor: Int = 1,
+    val textureEnhanceStrength: Float = 0f,
+    val edgeSmoothStrength: Float = 0f
 )
 
 data class GeoNode(
@@ -303,7 +332,8 @@ data class TextureAsset(
     val height: Int = 16,
     val format: String = "RGBA16",
     val pixelsHex: List<String> = defaultEmblemPixels(),
-    val scriptCode: String = DEFAULT_TEXTURE_SCRIPT
+    val scriptCode: String = DEFAULT_TEXTURE_SCRIPT,
+    val noSmoothRects: List<TextureNoSmoothRect> = emptyList()
 )
 
 data class MovesetAction(
@@ -491,6 +521,7 @@ object StudioJson {
                     put("depth", p.depth.toDouble())
                     put("surface", p.surface.name)
                     put("colorArgb", p.colorArgb)
+                    put("smoothed", p.smoothed)
                 })
             }
         })
@@ -523,6 +554,26 @@ object StudioJson {
                 })
             }
         })
+        put("noSmoothZones", JSONArray().apply {
+            d.noSmoothZones.forEach { z ->
+                put(JSONObject().apply {
+                    put("id", z.id)
+                    put("name", z.name)
+                    put("minX", z.minX.toDouble())
+                    put("minY", z.minY.toDouble())
+                    put("minZ", z.minZ.toDouble())
+                    put("maxX", z.maxX.toDouble())
+                    put("maxY", z.maxY.toDouble())
+                    put("maxZ", z.maxZ.toDouble())
+                    put("enabled", z.enabled)
+                    put("protectTexture", z.protectTexture)
+                    put("protectGeometry", z.protectGeometry)
+                })
+            }
+        })
+        put("upscaleFactor", d.upscaleFactor)
+        put("textureEnhanceStrength", d.textureEnhanceStrength.toDouble())
+        put("edgeSmoothStrength", d.edgeSmoothStrength.toDouble())
     }
 
     fun decodeLevel(o: JSONObject): LevelDocument {
@@ -543,7 +594,8 @@ object StudioJson {
                     height = p.optDouble("height", 80.0).toFloat(),
                     depth = p.optDouble("depth", 500.0).toFloat(),
                     surface = surf,
-                    colorArgb = p.optLong("colorArgb", surf.defaultColor)
+                    colorArgb = p.optLong("colorArgb", surf.defaultColor),
+                    smoothed = p.optBoolean("smoothed", false)
                 )
             }
         }
@@ -580,6 +632,25 @@ object StudioJson {
                 )
             }
         }
+        val zones = mutableListOf<NoSmoothZone>()
+        o.optJSONArray("noSmoothZones")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val z = arr.getJSONObject(i)
+                zones += NoSmoothZone(
+                    id = z.optString("id", newId()),
+                    name = z.optString("name", "Keep-Sharp Zone"),
+                    minX = z.optDouble("minX", -300.0).toFloat(),
+                    minY = z.optDouble("minY", -100.0).toFloat(),
+                    minZ = z.optDouble("minZ", -300.0).toFloat(),
+                    maxX = z.optDouble("maxX", 300.0).toFloat(),
+                    maxY = z.optDouble("maxY", 400.0).toFloat(),
+                    maxZ = z.optDouble("maxZ", 300.0).toFloat(),
+                    enabled = z.optBoolean("enabled", true),
+                    protectTexture = z.optBoolean("protectTexture", true),
+                    protectGeometry = z.optBoolean("protectGeometry", true)
+                )
+            }
+        }
         return LevelDocument(
             levelId = o.optString("levelId", "LEVEL_CUSTOM_01"),
             areaId = o.optInt("areaId", 1),
@@ -594,7 +665,11 @@ object StudioJson {
             marioYaw = o.optDouble("marioYaw", 0.0).toFloat(),
             platforms = platforms,
             objects = objects,
-            warps = warps
+            warps = warps,
+            noSmoothZones = zones,
+            upscaleFactor = o.optInt("upscaleFactor", 1).coerceIn(1, 4),
+            textureEnhanceStrength = o.optDouble("textureEnhanceStrength", 0.0).toFloat(),
+            edgeSmoothStrength = o.optDouble("edgeSmoothStrength", 0.0).toFloat()
         )
     }
 
@@ -711,6 +786,19 @@ object StudioJson {
                     put("format", t.format)
                     put("scriptCode", t.scriptCode)
                     put("pixelsHex", JSONArray(t.pixelsHex))
+                    put("noSmoothRects", JSONArray().apply {
+                        t.noSmoothRects.forEach { r ->
+                            put(JSONObject().apply {
+                                put("id", r.id)
+                                put("x", r.x)
+                                put("y", r.y)
+                                put("width", r.width)
+                                put("height", r.height)
+                                put("label", r.label)
+                                put("enabled", r.enabled)
+                            })
+                        }
+                    })
                 })
             }
         })
@@ -866,14 +954,30 @@ object StudioJson {
                 } else {
                     defaultEmblemPixels()
                 }
+                val rects = mutableListOf<TextureNoSmoothRect>()
+                t.optJSONArray("noSmoothRects")?.let { rArr ->
+                    for (j in 0 until rArr.length()) {
+                        val r = rArr.getJSONObject(j)
+                        rects += TextureNoSmoothRect(
+                            id = r.optString("id", newId()),
+                            x = r.optInt("x", 0),
+                            y = r.optInt("y", 0),
+                            width = r.optInt("width", 4),
+                            height = r.optInt("height", 4),
+                            label = r.optString("label", "Keep Sharp"),
+                            enabled = r.optBoolean("enabled", true)
+                        )
+                    }
+                }
                 textures += TextureAsset(
                     id = t.optString("id", newId()),
                     name = t.optString("name", "tex_$i"),
-                    width = t.optInt("width", 16).coerceIn(8, 32),
-                    height = t.optInt("height", 16).coerceIn(8, 32),
+                    width = t.optInt("width", 16).coerceIn(8, 64),
+                    height = t.optInt("height", 16).coerceIn(8, 64),
                     format = t.optString("format", "RGBA16"),
                     pixelsHex = px,
-                    scriptCode = t.optString("scriptCode", DEFAULT_TEXTURE_SCRIPT)
+                    scriptCode = t.optString("scriptCode", DEFAULT_TEXTURE_SCRIPT),
+                    noSmoothRects = rects
                 )
             }
         }

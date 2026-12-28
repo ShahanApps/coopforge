@@ -117,6 +117,24 @@ fun AnimationEditorPanel(
     ) {
         // Clip selector + Quick Motion Presets
         item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Model Animations",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = StudioAmber
+                )
+                Text(
+                    "${actor.geoNodes.size} model bones · ${actor.animations.size} clip(s)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioTextSecondary
+                )
+            }
+        }
+        item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 items(actor.animations, key = { it.id }) { clip ->
                     FilterChip(
@@ -143,8 +161,8 @@ fun AnimationEditorPanel(
         if (activeClip == null) {
             item {
                 StudioCardPanel {
-                    Text("No animation clip yet", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                    Text("Tap a preset above to generate editable SM64 keyframes.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    Text("No model animation clip yet", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                    Text("Tap a preset above to keyframe this model's bones.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                     Button(onClick = { onAddPresetClip(MotionPreset.IDLE) }) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))

@@ -26,11 +26,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -57,11 +59,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.example.codec.AssetUpscaler
 import com.example.codec.TextureScriptEngine
 import com.example.data.ActorDocument
 import com.example.data.DEFAULT_TEXTURE_SCRIPT
 import com.example.data.StudioProject
 import com.example.data.TextureAsset
+import com.example.data.TextureNoSmoothRect
 import com.example.data.defaultEmblemPixels
 import com.example.data.sanitizeSymbolName
 import com.example.ui.theme.StudioAmber
@@ -286,7 +292,52 @@ fun TextureMakerPanel(
                                         Spacer(Modifier.width(4.dp))
                                         Text("Fill")
                                     }
+                                    val hasSharp = active.noSmoothRects.any { it.enabled }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextRects = if (hasSharp) {
+                                                emptyList()
+                                            } else {
+                                                val margin = (active.width / 4).coerceAtLeast(1)
+                                                listOf(
+                                                    TextureNoSmoothRect(
+                                                        x = margin,
+                                                        y = margin,
+                                                        width = (active.width - margin * 2).coerceAtLeast(2),
+                                                        height = (active.height - margin * 2).coerceAtLeast(2),
+                                                        label = "Center Emblem",
+                                                        enabled = true
+                                                    )
+                                                )
+                                            }
+                                            onUpdateTexture(active.copy(noSmoothRects = nextRects))
+                                            statusMsg = if (nextRects.isEmpty()) "Cleared Keep-Sharp zone" else "Center Keep-Sharp zone ON"
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("texture_keep_sharp_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(if (hasSharp) "Sharp ON" else "Sharp", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val res = AssetUpscaler.upscaleTexture(active, scaleFactor = 2, enhanceStrength = 0.7f, smoothStrength = 0.6f)
+                                            onUpdateTexture(res.texture)
+                                            statusMsg = "Upscaled ${res.texture.width}×${res.texture.height} (${res.format}) · ${res.smoothedPixels} smoothed · ${res.protectedPixels} kept sharp"
+                                        },
+                                        enabled = active.width < 64 && active.height < 64,
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth().testTag("texture_upscale_button")
+                                    ) {
+                                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("Upscale", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
+                            }
+                            statusMsg?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = StudioAmber)
                             }
                             Text("Tap a swatch (last = transparent)", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -437,10 +488,19 @@ fun TexturePixelCanvas(
                         color = Color.White.copy(alpha = 0.08f),
                         topLeft = Offset(x * cellW, y * cellH),
                         size = Size(cellW, cellH),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.8f)
+                        style = Stroke(width = 0.8f)
                     )
                 }
             }
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+        texture.noSmoothRects.filter { it.enabled }.forEach { r ->
+            drawRect(
+                color = StudioAmber,
+                topLeft = Offset(r.x * cellW, r.y * cellH),
+                size = Size(r.width * cellW, r.height * cellH),
+                style = Stroke(width = 2.2f, pathEffect = dash)
+            )
         }
     }
 }

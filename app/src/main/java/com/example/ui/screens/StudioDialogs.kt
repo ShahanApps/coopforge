@@ -716,7 +716,7 @@ fun GeminiAssistantDialog(
                     onClick = { onApplyAnim(state.patch) },
                     colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Add Animation Clip") }
+                ) { Text("Add Model Animation Clip") }
             }
             is GeminiUiState.TextureReady -> {
                 val previewTex = remember(state.patch) {
@@ -776,7 +776,7 @@ fun GeminiAssistantDialog(
 
     val promptLabel = when (currentMode) {
         "Level Layout" -> "Describe your stage..."
-        "Anim Keys" -> "Describe the motion..."
+        "Anim Keys" -> "Describe the model's motion..."
         "Texture DSL" -> "Describe the 16x16 emblem/texture..."
         "Moveset Lua" -> "Describe the custom move..."
         else -> "Ask about sm64coopdx C / Lua..."

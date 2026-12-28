@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,6 +47,7 @@ import com.example.data.DrawLayer
 import com.example.data.GeoNode
 import com.example.data.LevelDocument
 import com.example.data.MeshShape
+import com.example.data.NoSmoothZone
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
@@ -307,7 +309,11 @@ fun LevelViewport3D(
             level.platforms.forEach { p ->
                 val isSel = p.id == selectedPlatformId
                 val base = Color(p.colorArgb)
-                val stroke = if (isSel) StudioCyan else Color.Black.copy(alpha = 0.38f)
+                val stroke = when {
+                    isSel -> StudioCyan
+                    p.smoothed -> StudioEmerald.copy(alpha = 0.72f)
+                    else -> Color.Black.copy(alpha = 0.38f)
+                }
                 boxFaces(V3(p.x, p.y - p.height * 0.5f, p.z), p.width, p.height, p.depth).forEach { verts ->
                     val proj = verts.mapNotNull { cam.project(it) }
                     if (proj.size == verts.size) {
@@ -317,12 +323,18 @@ fun LevelViewport3D(
                             depth = proj.map { it.z }.average().toFloat(),
                             fill = shadeColor(base, n, 0.92f),
                             stroke = stroke,
-                            strokeWidth = if (isSel) 2.2f else 1f
+                            strokeWidth = if (isSel) 2.2f else if (p.smoothed) 1.4f else 1f
                         )
                     }
                 }
             }
             drawFaces(faces)
+
+            // Draw enabled "Don't Smoothen" (Keep-Sharp) wireframe ranges
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+            level.noSmoothZones.filter { it.enabled }.forEach { zone ->
+                drawKeepSharpBox(cam, zone, dashEffect)
+            }
 
             // Draw Mario Spawn beacon
             cam.project(V3(level.marioSpawn.x, level.marioSpawn.y, level.marioSpawn.z))?.let { sp ->
@@ -360,6 +372,51 @@ fun LevelViewport3D(
             onZoomOut = { distance = (distance * 1.25f).coerceAtMost(4800f) },
             onReset = { yaw = 32f; pitch = 26f; distance = 2100f }
         )
+    }
+}
+
+private fun DrawScope.drawKeepSharpBox(cam: OrbitCam, zone: NoSmoothZone, dashEffect: PathEffect) {
+    val minX = minOf(zone.minX, zone.maxX)
+    val maxX = maxOf(zone.minX, zone.maxX)
+    val minY = minOf(zone.minY, zone.maxY)
+    val maxY = maxOf(zone.minY, zone.maxY)
+    val minZ = minOf(zone.minZ, zone.maxZ)
+    val maxZ = maxOf(zone.minZ, zone.maxZ)
+    val corners = arrayOf(
+        V3(minX, minY, minZ), V3(maxX, minY, minZ),
+        V3(maxX, maxY, minZ), V3(minX, maxY, minZ),
+        V3(minX, minY, maxZ), V3(maxX, minY, maxZ),
+        V3(maxX, maxY, maxZ), V3(minX, maxY, maxZ)
+    )
+    val proj = corners.map { cam.project(it) }
+    val edges = arrayOf(
+        0 to 1, 1 to 2, 2 to 3, 3 to 0,
+        4 to 5, 5 to 6, 6 to 7, 7 to 4,
+        0 to 4, 1 to 5, 2 to 6, 3 to 7
+    )
+    // Faint translucent top cap to highlight protected range clearly
+    val top = listOfNotNull(proj[3], proj[7], proj[6], proj[2])
+    if (top.size == 4) {
+        val capPath = Path().apply {
+            moveTo(top[0].x, top[0].y)
+            lineTo(top[1].x, top[1].y)
+            lineTo(top[2].x, top[2].y)
+            lineTo(top[3].x, top[3].y)
+            close()
+        }
+        drawPath(capPath, StudioAmber.copy(alpha = 0.14f))
+    }
+    edges.forEach { (a, b) ->
+        val pa = proj[a]; val pb = proj[b]
+        if (pa != null && pb != null) {
+            drawLine(
+                color = StudioAmber.copy(alpha = 0.9f),
+                start = Offset(pa.x, pa.y),
+                end = Offset(pb.x, pb.y),
+                strokeWidth = 2.0f,
+                pathEffect = dashEffect
+            )
+        }
     }
 }
 

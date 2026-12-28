@@ -9,11 +9,11 @@ enum class StarterTemplate(
     FLOATING_ARENA("arena", "Floating Sky Arena", "3 platforms, coins, goomba & star", ProjectType.LEVEL),
     BASIC_ROOM("room", "Basic Courtyard", "Flat stone arena with warp & box", ProjectType.LEVEL),
     BLANK_LEVEL("blank_lvl", "Blank Level", "Single starter platform & spawn", ProjectType.LEVEL),
-    HUMANOID_RIG("humanoid", "Humanoid Character", "7-bone rig + Idle & Walk anims", ProjectType.ACTOR),
-    SPINNING_BLOCK("block", "Floating Item Actor", "Simple prism prop + Spin anim", ProjectType.ACTOR),
-    BLANK_ANIM("anim_walk", "Walk Cycle Pack", "Articulated rig ready to keyframe", ProjectType.ANIMATION),
+    HUMANOID_RIG("humanoid", "Humanoid Character Model", "7-bone model rig + Idle & Walk anims", ProjectType.ACTOR),
+    SPINNING_BLOCK("block", "Floating Item Model", "Simple prism model + Spin anim", ProjectType.ACTOR),
+    BLANK_ANIM("anim_walk", "Animated Model Rig", "Character model pre-loaded with Walk anim", ProjectType.ANIMATION),
     VOICE_STARTER("voice_hero", "Character Voice Pack", "18 SM64 CHAR_SOUND_* synth slots", ProjectType.VOICE_PACK),
-    CS_MOD_HERO("cs_hero", "[CS] Hero Mod Starter", "Full Character Select rig + voice + Lua", ProjectType.CHAR_SELECT)
+    CS_MOD_HERO("cs_hero", "[CS] Hero Mod Starter", "Full Character Select model + anims + voice", ProjectType.CHAR_SELECT)
 }
 
 enum class MotionPreset(val label: String) {
