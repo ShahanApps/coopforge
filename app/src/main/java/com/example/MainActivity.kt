@@ -3,6 +3,8 @@ package com.example
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewInAr
@@ -48,13 +51,16 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +71,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.data.ProjectType
+import com.example.input.GamepadAction
+import com.example.input.GamepadController
+import com.example.input.LocalGamepadState
 import com.example.ui.ExportFormat
 import com.example.ui.StudioDestination
 import com.example.ui.StudioViewModel
@@ -90,25 +99,55 @@ import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 
 class MainActivity : ComponentActivity() {
+    private lateinit var gamepadController: GamepadController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure Firebase App Check with launch intent before UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
 
+        gamepadController = GamepadController(this)
+        gamepadController.start()
+
         enableEdgeToEdge()
 
         setContent {
             CoopForgeTheme {
-                CoopForgeApp()
+                CompositionLocalProvider(LocalGamepadState provides gamepadController.state) {
+                    CoopForgeApp(gamepadController = gamepadController)
+                }
             }
         }
+    }
+
+    override fun onDestroy() {
+        gamepadController.stop()
+        super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (gamepadController.handleKeyDown(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (gamepadController.handleKeyUp(event)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (gamepadController.handleMotionEvent(event)) return true
+        return super.onGenericMotionEvent(event)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
+fun CoopForgeApp(
+    gamepadController: GamepadController? = null,
+    viewModel: StudioViewModel = viewModel()
+) {
     val context = LocalContext.current
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -135,6 +174,98 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
     val pendingVoiceSlot by viewModel.pendingVoiceImportSlot.collectAsStateWithLifecycle()
+    val gamepadState by LocalGamepadState.current.collectAsStateWithLifecycle()
+
+    LaunchedEffect(gamepadController) {
+        gamepadController?.actions?.collect { action ->
+            val curProj = viewModel.activeProject.value
+            val curDest = viewModel.destination.value
+            val anyDialogOpen = viewModel.showNewDialog.value ||
+                viewModel.showImportCDialog.value ||
+                viewModel.showVanillaDialog.value ||
+                viewModel.showUpscaleDialog.value ||
+                viewModel.showApkGuide.value ||
+                viewModel.showGeminiSheet.value ||
+                viewModel.exportTarget.value != null
+
+            when (action) {
+                GamepadAction.BACK -> {
+                    when {
+                        viewModel.showUpscaleDialog.value -> viewModel.setShowUpscaleDialog(false)
+                        viewModel.showVanillaDialog.value -> viewModel.setShowVanillaDialog(false)
+                        viewModel.showImportCDialog.value -> viewModel.setShowImportCDialog(false)
+                        viewModel.showNewDialog.value -> viewModel.setShowNewDialog(false)
+                        viewModel.showApkGuide.value -> viewModel.setShowApkGuide(false)
+                        viewModel.showGeminiSheet.value -> viewModel.setShowGeminiSheet(false)
+                        viewModel.exportTarget.value != null -> viewModel.setExportTarget(null)
+                        curDest != StudioDestination.HUB -> viewModel.setDestination(StudioDestination.HUB)
+                    }
+                }
+                GamepadAction.CONFIRM -> {
+                    if (anyDialogOpen) return@collect
+                    when (curDest) {
+                        StudioDestination.EDITOR -> {
+                            if (curProj?.type != ProjectType.LEVEL) viewModel.togglePlayback()
+                        }
+                        StudioDestination.HUB -> {
+                            val first = viewModel.projects.value.firstOrNull()
+                            if (first != null) viewModel.openProject(first) else viewModel.setShowNewDialog(true)
+                        }
+                        else -> Unit
+                    }
+                }
+                GamepadAction.PRIMARY_ALT -> {
+                    if (curDest == StudioDestination.EDITOR) {
+                        if (curProj?.type == ProjectType.LEVEL) viewModel.setShowUpscaleDialog(true)
+                        else viewModel.toggleOnionSkin()
+                    }
+                }
+                GamepadAction.SECONDARY_ALT -> {
+                    if (curDest == StudioDestination.HUB || curProj?.type == ProjectType.LEVEL) {
+                        viewModel.setShowVanillaDialog(true)
+                    } else {
+                        gamepadController.triggerResetCameraFromUi()
+                    }
+                }
+                GamepadAction.LEFT_BUMPER -> {
+                    if (curDest == StudioDestination.EDITOR) {
+                        viewModel.undo()
+                    } else {
+                        val order = StudioDestination.entries
+                        val prev = order[(order.indexOf(curDest) - 1 + order.size) % order.size]
+                        viewModel.setDestination(prev)
+                    }
+                }
+                GamepadAction.RIGHT_BUMPER -> {
+                    if (curDest == StudioDestination.EDITOR) {
+                        viewModel.redo()
+                    } else {
+                        val order = StudioDestination.entries
+                        val next = order[(order.indexOf(curDest) + 1) % order.size]
+                        viewModel.setDestination(next)
+                    }
+                }
+                GamepadAction.START -> {
+                    curProj?.let { viewModel.setExportTarget(it) }
+                        ?: viewModel.projects.value.firstOrNull()?.let { viewModel.setExportTarget(it) }
+                }
+                GamepadAction.SELECT -> viewModel.setDestination(StudioDestination.GUIDE)
+                GamepadAction.DPAD_LEFT -> {
+                    if (curDest == StudioDestination.EDITOR && curProj?.type != ProjectType.LEVEL) {
+                        viewModel.scrubTo(viewModel.currentFrame.value - 1f)
+                    }
+                }
+                GamepadAction.DPAD_RIGHT -> {
+                    if (curDest == StudioDestination.EDITOR && curProj?.type != ProjectType.LEVEL) {
+                        viewModel.scrubTo(viewModel.currentFrame.value + 1f)
+                    }
+                }
+                GamepadAction.RESET_CAM,
+                GamepadAction.DPAD_UP,
+                GamepadAction.DPAD_DOWN -> Unit
+            }
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -314,6 +445,26 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                 )
                             },
                             actions = {
+                                if (gamepadState.isConnected) {
+                                    Surface(
+                                        color = StudioCyanContainer,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp),
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.Gamepad, contentDescription = "Controller connected", tint = StudioCyan, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                gamepadState.lastButtonLabel ?: "GP",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StudioCyan
+                                            )
+                                        }
+                                    }
+                                }
                                 IconButton(onClick = { viewModel.undo() }) {
                                     Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", tint = StudioTextSecondary, modifier = Modifier.size(20.dp))
                                 }

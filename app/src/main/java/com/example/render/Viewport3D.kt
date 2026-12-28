@@ -22,6 +22,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import com.example.data.GeoNode
 import com.example.data.LevelDocument
 import com.example.data.MeshShape
 import com.example.data.NoSmoothZone
+import com.example.input.LocalGamepadState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
@@ -55,7 +58,9 @@ import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioRuby
 import com.example.ui.theme.StudioSlate
+import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -270,6 +275,29 @@ fun LevelViewport3D(
     var pitch by remember { mutableFloatStateOf(26f) }
     var distance by remember { mutableFloatStateOf(2100f) }
     var hitPoints by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
+    val gpFlow = LocalGamepadState.current
+    val gp by gpFlow.collectAsState()
+
+    LaunchedEffect(gp.resetCameraTick) {
+        if (gp.resetCameraTick > 0) {
+            yaw = 32f; pitch = 26f; distance = 2100f
+        }
+    }
+    LaunchedEffect(gp.isConnected) {
+        if (!gp.isConnected) return@LaunchedEffect
+        while (true) {
+            val s = gpFlow.value
+            val ox = if (abs(s.rightX) > 0.01f) s.rightX else s.leftX
+            val oy = if (abs(s.rightY) > 0.01f) s.rightY else s.leftY
+            if (abs(ox) > 0.01f || abs(oy) > 0.01f) {
+                yaw += ox * 2.8f
+                pitch = (pitch + oy * 2.1f).coerceIn(-10f, 82f)
+            }
+            if (s.rightTrigger > 0.05f) distance = (distance - s.rightTrigger * 48f).coerceAtLeast(650f)
+            if (s.leftTrigger > 0.05f) distance = (distance + s.leftTrigger * 48f).coerceAtMost(4800f)
+            delay(16L)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -436,6 +464,29 @@ fun ActorViewport3D(
     var pitch by remember { mutableFloatStateOf(16f) }
     var distance by remember { mutableFloatStateOf(390f) }
     var hitPoints by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
+    val gpFlow = LocalGamepadState.current
+    val gp by gpFlow.collectAsState()
+
+    LaunchedEffect(gp.resetCameraTick) {
+        if (gp.resetCameraTick > 0) {
+            yaw = 24f; pitch = 16f; distance = 390f
+        }
+    }
+    LaunchedEffect(gp.isConnected) {
+        if (!gp.isConnected) return@LaunchedEffect
+        while (true) {
+            val s = gpFlow.value
+            val ox = if (abs(s.rightX) > 0.01f) s.rightX else s.leftX
+            val oy = if (abs(s.rightY) > 0.01f) s.rightY else s.leftY
+            if (abs(ox) > 0.01f || abs(oy) > 0.01f) {
+                yaw += ox * 2.8f
+                pitch = (pitch + oy * 2.0f).coerceIn(-25f, 75f)
+            }
+            if (s.rightTrigger > 0.05f) distance = (distance - s.rightTrigger * 10f).coerceAtLeast(160f)
+            if (s.leftTrigger > 0.05f) distance = (distance + s.leftTrigger * 10f).coerceAtMost(900f)
+            delay(16L)
+        }
+    }
 
     val pose = remember(activeClip, currentFrame) {
         AnimationEvaluator.sampleClip(activeClip, currentFrame)
