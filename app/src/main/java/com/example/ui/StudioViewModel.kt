@@ -8,9 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiModdingRepository
 import com.example.ai.GeneratedAnimPatch
 import com.example.ai.GeneratedLevelPatch
+import com.example.ai.GeneratedMovesetPatch
+import com.example.ai.GeneratedTexturePatch
 import com.example.audio.VoiceSynthEngine
 import com.example.codec.Sm64Codecs
 import com.example.codec.Sm64Importer
+import com.example.codec.TextureScriptEngine
 import com.example.data.ActorDocument
 import com.example.data.AnimationClip
 import com.example.data.CharSelectConfig
@@ -19,6 +22,7 @@ import com.example.data.Keyframe
 import com.example.data.LevelDocument
 import com.example.data.LevelObject
 import com.example.data.MotionPreset
+import com.example.data.MovesetAction
 import com.example.data.ProjectRepository
 import com.example.data.ProjectType
 import com.example.data.StarterTemplate
@@ -28,9 +32,11 @@ import com.example.data.StudioProject
 import com.example.data.StudioSettings
 import com.example.data.StudioTemplates
 import com.example.data.TerrainPlatform
+import com.example.data.TextureAsset
 import com.example.data.VoicePreset
 import com.example.data.VoiceSlot
 import com.example.data.WarpNode
+import com.example.data.buildMovesetLua
 import com.example.data.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +56,7 @@ private const val TAG = "StudioViewModel"
 enum class StudioDestination {
     HUB,
     EDITOR,
+    GUIDE,
     SETTINGS
 }
 
@@ -69,6 +76,8 @@ sealed interface GeminiUiState {
     data class TextSuccess(val text: String) : GeminiUiState
     data class LevelReady(val patch: GeneratedLevelPatch) : GeminiUiState
     data class AnimReady(val patch: GeneratedAnimPatch) : GeminiUiState
+    data class TextureReady(val patch: GeneratedTexturePatch) : GeminiUiState
+    data class MovesetReady(val patch: GeneratedMovesetPatch) : GeminiUiState
     data class Error(val message: String) : GeminiUiState
 }
 
@@ -139,6 +148,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _showGeminiSheet = MutableStateFlow(false)
     val showGeminiSheet: StateFlow<Boolean> = _showGeminiSheet.asStateFlow()
 
+    private val _preferredGeminiMode = MutableStateFlow<String?>(null)
+    val preferredGeminiMode: StateFlow<String?> = _preferredGeminiMode.asStateFlow()
+
+    private val _showImportCDialog = MutableStateFlow(false)
+    val showImportCDialog: StateFlow<Boolean> = _showImportCDialog.asStateFlow()
+
     private val _geminiState = MutableStateFlow<GeminiUiState>(GeminiUiState.Idle)
     val geminiState: StateFlow<GeminiUiState> = _geminiState.asStateFlow()
 
@@ -165,9 +180,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setShowNewDialog(show: Boolean) { _showNewDialog.value = show }
     fun setExportTarget(project: StudioProject?) { _exportTarget.value = project }
     fun setShowApkGuide(show: Boolean) { _showApkGuide.value = show }
+    fun setShowImportCDialog(show: Boolean) { _showImportCDialog.value = show }
     fun setShowGeminiSheet(show: Boolean) {
         _showGeminiSheet.value = show
-        if (!show) _geminiState.value = GeminiUiState.Idle
+        if (!show) {
+            _geminiState.value = GeminiUiState.Idle
+            _preferredGeminiMode.value = null
+        }
+    }
+    fun openGeminiForMode(mode: String?) {
+        _preferredGeminiMode.value = mode
+        _showGeminiSheet.value = true
     }
     fun clearSnackbar() { _snackbarMessage.value = null }
     fun clearPendingExport() { _pendingExport.value = null }
@@ -458,19 +481,69 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateActor { it.copy(charSelect = config) }
     }
 
+    // ---------- Textures & Movesets ----------
+    fun addTexture(texture: TextureAsset) {
+        updateActor { it.copy(textures = it.textures + texture) }
+        _snackbarMessage.value = "Added texture '${texture.name}'"
+    }
+
+    fun updateTexture(texture: TextureAsset) {
+        updateActor { a ->
+            a.copy(textures = a.textures.map { if (it.id == texture.id) texture else it })
+        }
+    }
+
+    fun deleteTexture(id: String) {
+        updateActor { a -> a.copy(textures = a.textures.filterNot { it.id == id }) }
+    }
+
+    fun runTextureScript(id: String, script: String) {
+        val current = _activeProject.value?.actor?.textures?.firstOrNull { it.id == id } ?: return
+        val res = TextureScriptEngine.evaluateScript(script, current.width, current.height, current.pixelsHex)
+        val optFmt = TextureScriptEngine.selectOptimalN64Format(current.copy(pixelsHex = res.pixels))
+        updateTexture(current.copy(pixelsHex = res.pixels, scriptCode = script, format = optFmt))
+        _snackbarMessage.value = if (res.warnings.isEmpty()) {
+            "Ran ${res.commandsRun} texture cmd(s) ($optFmt)"
+        } else {
+            res.warnings.first()
+        }
+    }
+
+    fun addMoveset(move: MovesetAction) {
+        updateActor { it.copy(movesets = it.movesets + move) }
+        _snackbarMessage.value = "Added move '${move.name}'"
+    }
+
+    fun updateMoveset(move: MovesetAction) {
+        updateActor { a ->
+            a.copy(movesets = a.movesets.map { if (it.id == move.id) move else it })
+        }
+    }
+
+    fun deleteMoveset(id: String) {
+        updateActor { a -> a.copy(movesets = a.movesets.filterNot { it.id == id }) }
+    }
+
     // ---------- Import & Export ----------
-    fun prepareExport(project: StudioProject, format: ExportFormat, bigEndian: Boolean, includeVoices: Boolean) {
+    fun prepareExport(
+        project: StudioProject,
+        format: ExportFormat,
+        bigEndian: Boolean,
+        includeVoices: Boolean,
+        compactHd: Boolean = settings.value.compactHdPack
+    ) {
         viewModelScope.launch {
             val bytes = withContext(Dispatchers.Default) {
                 when (format) {
-                    ExportFormat.LEVEL_BINARY -> Sm64Codecs.encodeLevelBinary(project, bigEndian)
-                    ExportFormat.ACTOR_BINARY -> Sm64Codecs.encodeActorBinary(project, bigEndian)
-                    ExportFormat.DYNOS_BIN_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices)
-                    ExportFormat.C_SOURCE_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices)
+                    ExportFormat.LEVEL_BINARY -> Sm64Codecs.encodeLevelBinary(project, bigEndian, compactHd)
+                    ExportFormat.ACTOR_BINARY -> Sm64Codecs.encodeActorBinary(project, bigEndian, compactHd)
+                    ExportFormat.DYNOS_BIN_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices, compactHd)
+                    ExportFormat.C_SOURCE_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices, compactHd)
                     ExportFormat.CHAR_SELECT_MOD -> Sm64Codecs.encodeBundleZip(
                         project.copy(type = ProjectType.CHAR_SELECT),
                         bigEndian,
-                        includeVoices = true
+                        includeVoices = true,
+                        compactHd = compactHd
                     )
                     ExportFormat.PROJECT_JSON -> com.example.data.StudioJson.encodeProject(project).toByteArray(Charsets.UTF_8)
                 }
@@ -507,6 +580,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun importCSourceCode(name: String, code: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) { Sm64Importer.importFromCSource(name, code) }
+            result.onSuccess { imported ->
+                repository.save(imported)
+                openProject(imported)
+                _showImportCDialog.value = false
+                _snackbarMessage.value = "Imported C source as ${imported.name}"
+            }.onFailure { err ->
+                _snackbarMessage.value = "C import failed: ${err.localizedMessage ?: "Invalid C code"}"
+            }
+        }
+    }
+
     // ---------- Settings ----------
     fun setGeminiEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -521,6 +608,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setDefaultDynosZip(dynosZip: Boolean) {
         viewModelScope.launch { preferences.setDefaultDynosZip(dynosZip) }
+    }
+
+    fun setCompactHdPack(enabled: Boolean) {
+        viewModelScope.launch { preferences.setCompactHdPack(enabled) }
     }
 
     fun setShowGrid(show: Boolean) {
@@ -594,6 +685,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun generateTextureWithGemini(prompt: String) {
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val patch = geminiRepo.generateTextureScript(prompt, size = 16)
+                _geminiState.value = GeminiUiState.TextureReady(patch)
+            } catch (e: TimeoutCancellationException) {
+                _geminiState.value = GeminiUiState.Error("Texture generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini texture gen failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Texture generation failed.")
+            }
+        }
+    }
+
+    fun generateMovesetWithGemini(prompt: String) {
+        val project = _activeProject.value ?: return
+        val animNames = project.actor?.animations?.map { it.name }.orEmpty()
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val patch = geminiRepo.generateMovesetAction(prompt, project.symbolName, animNames)
+                _geminiState.value = GeminiUiState.MovesetReady(patch)
+            } catch (e: TimeoutCancellationException) {
+                _geminiState.value = GeminiUiState.Error("Moveset generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini moveset gen failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Moveset generation failed.")
+            }
+        }
+    }
+
     fun applyLevelPatch(patch: GeneratedLevelPatch) {
         updateLevel { lvl ->
             lvl.copy(
@@ -614,5 +743,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _showGeminiSheet.value = false
         _geminiState.value = GeminiUiState.Idle
         _snackbarMessage.value = "Added generated animation '${clip.name}'"
+    }
+
+    fun applyTexturePatch(patch: GeneratedTexturePatch) {
+        val evaluated = TextureScriptEngine.evaluateScript(patch.scriptCode, 16, 16)
+        val draft = TextureAsset(
+            name = patch.textureName,
+            width = 16,
+            height = 16,
+            pixelsHex = evaluated.pixels,
+            scriptCode = patch.scriptCode
+        )
+        val optFmt = TextureScriptEngine.selectOptimalN64Format(draft)
+        val tex = draft.copy(format = optFmt)
+        addTexture(tex)
+        _showGeminiSheet.value = false
+        _geminiState.value = GeminiUiState.Idle
+        _preferredGeminiMode.value = null
+    }
+
+    fun applyMovesetPatch(patch: GeneratedMovesetPatch) {
+        val project = _activeProject.value ?: return
+        val baseAction = MovesetAction(
+            name = patch.moveName,
+            actionId = patch.actionId,
+            triggerButton = patch.triggerButton,
+            forwardVel = patch.forwardVel,
+            upwardVel = patch.upwardVel,
+            soundRef = patch.soundRef,
+            luaCode = patch.luaCode
+        )
+        val finalAction = if (baseAction.luaCode.isBlank()) {
+            baseAction.copy(luaCode = buildMovesetLua(project.symbolName, baseAction))
+        } else baseAction
+        addMoveset(finalAction)
+        _showGeminiSheet.value = false
+        _geminiState.value = GeminiUiState.Idle
+        _preferredGeminiMode.value = null
     }
 }

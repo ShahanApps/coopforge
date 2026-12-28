@@ -28,14 +28,19 @@ object Sm64Importer {
             return@runCatching importFromZip(baseName, bytes)
         }
 
-        // 2. Check lossless CoopForge trailer (.lvl CFGL / .bin CFGA)
+        // 2. Check lossless CoopForge trailer (.lvl CFGL / .bin CFGA), raw or Deflate-9 compressed
         if (bytes.size >= 16) {
             val tail = String(bytes, bytes.size - 4, 4, Charsets.US_ASCII)
             if (tail == Sm64Codecs.MAGIC_LEVEL || tail == Sm64Codecs.MAGIC_ACTOR) {
                 val len = ByteBuffer.wrap(bytes, bytes.size - 8, 4).order(ByteOrder.BIG_ENDIAN).int
-                val jsonStart = bytes.size - 8 - len
-                if (len > 2 && jsonStart >= 0) {
-                    val jsonText = String(bytes, jsonStart, len, Charsets.UTF_8)
+                val payloadStart = bytes.size - 8 - len
+                if (len > 2 && payloadStart >= 0) {
+                    val flagsOffset = payloadStart - 9
+                    val isCompressed = flagsOffset >= 0 &&
+                        (bytes[flagsOffset].toInt() and Sm64Codecs.FLAG_COMPRESSED_FOOTER) != 0
+                    val rawPayload = bytes.copyOfRange(payloadStart, payloadStart + len)
+                    val jsonBytes = if (isCompressed) Sm64Codecs.inflateDecompress(rawPayload) else rawPayload
+                    val jsonText = jsonBytes.toString(Charsets.UTF_8)
                     val decoded = StudioJson.decodeProject(jsonText)
                     return@runCatching decoded.copy(
                         id = com.example.data.newId(),
@@ -78,6 +83,7 @@ object Sm64Importer {
     private fun importFromZip(baseName: String, bytes: ByteArray): StudioProject {
         var foundJson: String? = null
         val cFiles = StringBuilder()
+        val soundEntries = HashMap<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -85,6 +91,8 @@ object Sm64Importer {
                 if (!entry.isDirectory) {
                     if (n.endsWith("coopforge_project.json") || n.endsWith(".json")) {
                         foundJson = zis.readBytes().toString(Charsets.UTF_8)
+                    } else if (n.startsWith("sound/") && (n.endsWith(".wav") || n.endsWith(".ogg"))) {
+                        soundEntries[n] = zis.readBytes()
                     } else if (n.endsWith(".c") || n.endsWith(".lua")) {
                         cFiles.appendLine(zis.readBytes().toString(Charsets.UTF_8))
                     }
@@ -93,9 +101,24 @@ object Sm64Importer {
             }
         }
         if (foundJson != null) {
-            return StudioJson.decodeProject(foundJson!!).copy(
+            val decoded = StudioJson.decodeProject(foundJson!!)
+            // Re-hydrate stripped voice clips from sound/ inside compact ZIPs
+            val hydratedActor = decoded.actor?.let { actor ->
+                val slots = actor.voicePack.slots.map { slot ->
+                    if (slot.customAudioBase64 == null && slot.customFileName != null) {
+                        val key = "sound/${decoded.symbolName}_${slot.exportFileName}".lowercase()
+                        val audio = soundEntries[key]
+                        if (audio != null) {
+                            slot.copy(customAudioBase64 = android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP))
+                        } else slot
+                    } else slot
+                }
+                actor.copy(voicePack = actor.voicePack.copy(slots = slots))
+            }
+            return decoded.copy(
                 id = com.example.data.newId(),
                 name = "$baseName (Imported)",
+                actor = hydratedActor ?: decoded.actor,
                 updatedAt = System.currentTimeMillis()
             )
         }
@@ -111,13 +134,30 @@ object Sm64Importer {
         )
     }
 
+    fun importFromCSource(name: String, code: String): Result<StudioProject> = runCatching {
+        require(code.isNotBlank()) { "C source code is empty." }
+        importFromText(name.ifBlank { "Imported C Asset" }, code)
+    }
+
     private fun importFromText(baseName: String, text: String): StudioProject {
         val sym = sanitizeSymbolName(baseName, "imported_mod")
-        // Detect Level Script OBJECT / WARP_NODE macros
+
+        // Parse C Textures first (RGBA16 or CI4/CI8 with TLUT) so they can attach to any imported actor
+        val parsedTextures = parseCTextures(text)
+
+        // Parse Vtx vertex buffers to infer real bounding box sizes & colors for Geo nodes
+        val vtxStats = parseCVtxStats(text)
+
+        // Parse SM64 struct Animation C arrays (values + indices + header)
+        val parsedAnims = parseCAnimations(text)
+
+        // Detect Level Script OBJECT / WARP_NODE / COL_VERTEX / COL_TRI macros
         val objectRegex = Regex("""OBJECT\(\s*([A-Z0-9_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([a-zA-Z0-9_]+)\s*\)""")
         val warpRegex = Regex("""WARP_NODE\(\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Z0-9_]+)\s*\)""")
         val objMatches = objectRegex.findAll(text).toList()
-        if (objMatches.isNotEmpty() || text.contains("INIT_LEVEL")) {
+        val hasLevelMarkers = objMatches.isNotEmpty() || text.contains("INIT_LEVEL") ||
+            text.contains("COL_VERTEX(") || text.contains("LevelScript")
+        if (hasLevelMarkers) {
             val objs = objMatches.mapIndexed { i, m ->
                 val pStr = m.groupValues[8]
                 val pVal = if (pStr.startsWith("0x", true)) pStr.drop(2).toLongOrNull(16) ?: 0L else pStr.toLongOrNull() ?: 0L
@@ -145,48 +185,131 @@ object Sm64Importer {
                     checkpoint = m.groupValues[5] == "WARP_CHECKPOINT"
                 )
             }.toList()
+
+            val platforms = parseCCollisionPlatforms(text)
+            val spawnMatch = Regex("""MARIO_POS\(\s*(\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)""").find(text)
+            val spawnVec = if (spawnMatch != null) {
+                com.example.data.Vec3Data(
+                    spawnMatch.groupValues[3].toFloatOrNull() ?: 0f,
+                    spawnMatch.groupValues[4].toFloatOrNull() ?: 140f,
+                    spawnMatch.groupValues[5].toFloatOrNull() ?: 0f
+                )
+            } else com.example.data.Vec3Data(0f, 140f, 0f)
+            val musicMatch = Regex("""SET_BACKGROUND_MUSIC\(\s*[^,]+,\s*([A-Z0-9_]+)\s*\)""").find(text)
+
             return StudioProject(
                 name = "$baseName (Imported)",
                 symbolName = sym,
                 type = ProjectType.LEVEL,
-                notes = "Parsed ${objs.size} objects & ${warps.size} warps from C source.",
+                notes = "Parsed C source: ${platforms.size} platform(s), ${objs.size} object(s), ${warps.size} warp(s).",
                 level = LevelDocument(
                     levelId = "LEVEL_${sym.uppercase()}",
-                    platforms = listOf(TerrainPlatform(name = "Base Floor", width = 1000f, height = 80f, depth = 1000f)),
+                    areaId = spawnMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1,
+                    musicSeq = musicMatch?.groupValues?.get(1) ?: "SEQ_LEVEL_GRASS",
+                    marioSpawn = spawnVec,
+                    marioYaw = spawnMatch?.groupValues?.get(2)?.toFloatOrNull() ?: 0f,
+                    platforms = platforms.ifEmpty {
+                        listOf(TerrainPlatform(name = "Base Floor", width = 1000f, height = 80f, depth = 1000f))
+                    },
                     objects = objs,
                     warps = warps.ifEmpty { listOf(WarpNode()) }
                 )
             )
         }
 
-        // Detect Geo Layout GEO_ANIMATED_PART macros
-        val geoRegex = Regex("""GEO_ANIMATED_PART\(\s*([A-Z_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*([a-zA-Z0-9_]+)\s*\)""")
-        val geoMatches = geoRegex.findAll(text).toList()
-        if (geoMatches.isNotEmpty() || text.contains("character_add")) {
-            val isCs = text.contains("character_add")
+        // Detect Geo Layout macros / Vtx / Animations / Textures / Character Select Lua
+        val geoPartRegex = Regex("""GEO_(ANIMATED_PART|TRANSLATE_ROTATE)\(\s*([A-Z_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*([a-zA-Z0-9_]+)\s*\)""")
+        val geoDlRegex = Regex("""GEO_DISPLAY_LIST\(\s*([A-Z_]+)\s*,\s*([a-zA-Z0-9_]+)\s*\)""")
+        val geoMatches = geoPartRegex.findAll(text).toList()
+        val dlMatches = geoDlRegex.findAll(text).toList()
+        val isCs = text.contains("character_add")
+        val hasActorMarkers = geoMatches.isNotEmpty() || dlMatches.isNotEmpty() ||
+            vtxStats.isNotEmpty() || parsedAnims.isNotEmpty() || parsedTextures.isNotEmpty() || isCs ||
+            text.contains("GeoLayout")
+
+        if (hasActorMarkers) {
             val nodes = mutableListOf(
                 GeoNode(id = "imp_root", parentId = null, name = "root", type = GeoNodeType.SHADOW, meshShape = MeshShape.NONE)
             )
             geoMatches.forEachIndexed { idx, m ->
+                val meshSym = m.groupValues[6]
+                val statKey = meshSym.removeSuffix("_mesh").removeSuffix("_dl").lowercase()
+                val matchedStat = vtxStats.entries.firstOrNull { statKey.contains(it.key) || it.key.contains(statKey) }?.value
                 nodes += GeoNode(
                     id = "imp_node_$idx",
                     parentId = if (idx == 0) "imp_root" else "imp_node_0",
-                    name = m.groupValues[5].removeSuffix("_mesh").takeLast(16).ifBlank { "part_$idx" },
-                    type = GeoNodeType.ANIMATED_PART,
-                    offsetX = m.groupValues[2].toFloatOrNull() ?: 0f,
-                    offsetY = m.groupValues[3].toFloatOrNull() ?: 0f,
-                    offsetZ = m.groupValues[4].toFloatOrNull() ?: 0f,
-                    meshShape = if (m.groupValues[5] == "NULL") MeshShape.NONE else MeshShape.CUBE,
-                    colorArgb = if (idx % 2 == 0) 0xFF38BDF8 else 0xFFF59E0B
+                    name = meshSym.removeSuffix("_mesh").takeLast(18).ifBlank { "part_$idx" },
+                    type = if (m.groupValues[1] == "TRANSLATE_ROTATE") GeoNodeType.TRANSLATE_ROTATE else GeoNodeType.ANIMATED_PART,
+                    offsetX = m.groupValues[3].toFloatOrNull() ?: 0f,
+                    offsetY = m.groupValues[4].toFloatOrNull() ?: 0f,
+                    offsetZ = m.groupValues[5].toFloatOrNull() ?: 0f,
+                    sizeX = matchedStat?.sizeX ?: 28f,
+                    sizeY = matchedStat?.sizeY ?: 28f,
+                    sizeZ = matchedStat?.sizeZ ?: 28f,
+                    meshShape = if (meshSym == "NULL") MeshShape.NONE else MeshShape.CUBE,
+                    colorArgb = matchedStat?.colorArgb ?: if (idx % 2 == 0) 0xFF38BDF8L else 0xFFF59E0BL
                 )
             }
+            if (geoMatches.isEmpty() && dlMatches.isNotEmpty()) {
+                dlMatches.forEachIndexed { idx, m ->
+                    val meshSym = m.groupValues[2]
+                    val statKey = meshSym.removeSuffix("_mesh").removeSuffix("_dl").lowercase()
+                    val matchedStat = vtxStats.entries.firstOrNull { statKey.contains(it.key) || it.key.contains(statKey) }?.value
+                    nodes += GeoNode(
+                        id = "imp_dl_$idx",
+                        parentId = "imp_root",
+                        name = meshSym.removeSuffix("_mesh").takeLast(18).ifBlank { "dl_$idx" },
+                        type = GeoNodeType.DISPLAY_LIST,
+                        sizeX = matchedStat?.sizeX ?: 28f,
+                        sizeY = matchedStat?.sizeY ?: 28f,
+                        sizeZ = matchedStat?.sizeZ ?: 28f,
+                        offsetY = idx * 14f,
+                        meshShape = MeshShape.CUBE,
+                        colorArgb = matchedStat?.colorArgb ?: 0xFF38BDF8L
+                    )
+                }
+            }
+            val finalNodes = if (nodes.size > 1) nodes else StudioTemplates.buildHumanoidRig()
+            val mappedAnims = parsedAnims.map { rawAnim ->
+                val tracks = mutableMapOf<String, List<com.example.data.Keyframe>>()
+                rawAnim.tracksByIndex.forEach { (nodeIdx, kfs) ->
+                    val target = finalNodes.getOrNull(nodeIdx) ?: return@forEach
+                    tracks[target.id] = kfs
+                }
+                com.example.data.AnimationClip(
+                    name = rawAnim.name,
+                    flags = rawAnim.flags,
+                    animYTransDivisor = rawAnim.yTransDivisor,
+                    startFrame = rawAnim.startFrame,
+                    loopStart = rawAnim.loopStart,
+                    loopEnd = rawAnim.loopEnd,
+                    tracks = tracks
+                )
+            }
+            val parsedMoves = parseMovesetLua(text)
+            val summary = buildList {
+                if (geoMatches.isNotEmpty() || dlMatches.isNotEmpty()) add("${finalNodes.size} node(s)")
+                if (vtxStats.isNotEmpty()) add("${vtxStats.size} Vtx mesh(es)")
+                if (mappedAnims.isNotEmpty()) add("${mappedAnims.size} anim(s)")
+                if (parsedTextures.isNotEmpty()) add("${parsedTextures.size} texture(s)")
+                if (parsedMoves.isNotEmpty()) add("${parsedMoves.size} move(s)")
+            }.joinToString(", ").ifBlank { "default rig" }
+
             return StudioProject(
                 name = "$baseName (Imported)",
                 symbolName = sym,
-                type = if (isCs) ProjectType.CHAR_SELECT else ProjectType.ACTOR,
-                notes = if (isCs) "Imported from Character Select Lua script." else "Parsed ${geoMatches.size} geo nodes.",
+                type = when {
+                    isCs -> ProjectType.CHAR_SELECT
+                    mappedAnims.isNotEmpty() && geoMatches.isEmpty() -> ProjectType.ANIMATION
+                    else -> ProjectType.ACTOR
+                },
+                notes = "Parsed C/Lua source: $summary.",
                 actor = ActorDocument(
-                    geoNodes = if (nodes.size > 1) nodes else StudioTemplates.buildHumanoidRig()
+                    geoNodes = finalNodes,
+                    animations = mappedAnims,
+                    activeAnimId = mappedAnims.firstOrNull()?.id,
+                    textures = parsedTextures,
+                    movesets = parsedMoves
                 )
             )
         }
@@ -195,9 +318,250 @@ object Sm64Importer {
             name = "$baseName (Imported)",
             symbolName = sym,
             type = ProjectType.ACTOR,
-            notes = "Imported text snippet (${text.length} chars).",
+            notes = "Imported source snippet (${text.length} chars).",
             actor = ActorDocument(geoNodes = StudioTemplates.buildHumanoidRig())
         )
+    }
+
+    private data class VtxMeshStat(val sizeX: Float, val sizeY: Float, val sizeZ: Float, val colorArgb: Long)
+
+    private fun parseCVtxStats(text: String): Map<String, VtxMeshStat> {
+        val result = LinkedHashMap<String, VtxMeshStat>()
+        val blockRegex = Regex("""Vtx\s+([a-zA-Z0-9_]+)\s*\[\s*\]\s*=\s*\{([^;]+)\};""", setOf(RegexOption.DOT_MATCHES_ALL))
+        val vertRegex = Regex("""\{\s*\{\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\}\s*,\s*-?\d+\s*,\s*\{\s*-?\d+\s*,\s*-?\d+\s*\}\s*,\s*\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}\s*\}""")
+        blockRegex.findAll(text).forEach { m ->
+            val name = m.groupValues[1].removeSuffix("_vtx").lowercase()
+            val body = m.groupValues[2]
+            val verts = vertRegex.findAll(body).toList()
+            if (verts.isEmpty()) return@forEach
+            val xs = verts.map { it.groupValues[1].toInt() }
+            val ys = verts.map { it.groupValues[2].toInt() }
+            val zs = verts.map { it.groupValues[3].toInt() }
+            val avgR = verts.map { it.groupValues[4].toInt() }.average().toInt().coerceIn(0, 255)
+            val avgG = verts.map { it.groupValues[5].toInt() }.average().toInt().coerceIn(0, 255)
+            val avgB = verts.map { it.groupValues[6].toInt() }.average().toInt().coerceIn(0, 255)
+            val color = (0xFFL shl 24) or (avgR.toLong() shl 16) or (avgG.toLong() shl 8) or avgB.toLong()
+            result[name] = VtxMeshStat(
+                sizeX = (xs.max() - xs.min()).coerceAtLeast(12).toFloat(),
+                sizeY = (ys.max() - ys.min()).coerceAtLeast(12).toFloat(),
+                sizeZ = (zs.max() - zs.min()).coerceAtLeast(12).toFloat(),
+                colorArgb = color
+            )
+        }
+        return result
+    }
+
+    private fun parseCCollisionPlatforms(text: String): List<TerrainPlatform> {
+        val vertRegex = Regex("""COL_VERTEX\(\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)""")
+        val verts = vertRegex.findAll(text).map {
+            Triple(it.groupValues[1].toFloat(), it.groupValues[2].toFloat(), it.groupValues[3].toFloat())
+        }.toList()
+        if (verts.isEmpty()) return emptyList()
+
+        val surfRegex = Regex("""COL_TRI_INIT\(\s*(SURFACE_[A-Z0-9_]+)\s*,\s*(\d+)\s*\)""")
+        val triRegex = Regex("""COL_TRI\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)""")
+        val platforms = mutableListOf<TerrainPlatform>()
+        var currentSurf = com.example.data.SurfaceType.DEFAULT
+        var triBuffer = mutableListOf<Triple<Int, Int, Int>>()
+
+        fun flushBuffer() {
+            if (triBuffer.isEmpty()) return
+            // Group pairs of coplanar triangles into TerrainPlatforms
+            triBuffer.chunked(2).forEachIndexed { idx, pair ->
+                val pts = pair.flatMap { listOf(it.first, it.second, it.third) }.distinct().mapNotNull { verts.getOrNull(it) }
+                if (pts.isNotEmpty()) {
+                    val minX = pts.minOf { it.first }; val maxX = pts.maxOf { it.first }
+                    val minZ = pts.minOf { it.third }; val maxZ = pts.maxOf { it.third }
+                    val avgY = pts.map { it.second }.average().toFloat()
+                    platforms += TerrainPlatform(
+                        name = "Col ${platforms.size + 1}",
+                        x = (minX + maxX) * 0.5f,
+                        y = avgY,
+                        z = (minZ + maxZ) * 0.5f,
+                        width = (maxX - minX).coerceAtLeast(120f),
+                        height = 60f,
+                        depth = (maxZ - minZ).coerceAtLeast(120f),
+                        surface = currentSurf,
+                        colorArgb = currentSurf.defaultColor
+                    )
+                }
+            }
+            triBuffer.clear()
+        }
+
+        text.lineSequence().forEach { line ->
+            surfRegex.find(line)?.let { m ->
+                flushBuffer()
+                val sName = m.groupValues[1]
+                currentSurf = com.example.data.SurfaceType.entries.firstOrNull { it.sm64Constant == sName }
+                    ?: com.example.data.SurfaceType.DEFAULT
+            }
+            triRegex.find(line)?.let { m ->
+                triBuffer += Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+            }
+        }
+        flushBuffer()
+        return platforms
+    }
+
+    private data class RawParsedAnim(
+        val name: String,
+        val flags: Int,
+        val yTransDivisor: Int,
+        val startFrame: Int,
+        val loopStart: Int,
+        val loopEnd: Int,
+        val tracksByIndex: Map<Int, List<com.example.data.Keyframe>>
+    )
+
+    private fun parseCAnimations(text: String): List<RawParsedAnim> {
+        val valArrays = HashMap<String, List<Int>>()
+        val idxArrays = HashMap<String, List<Int>>()
+        val s16Regex = Regex("""s16\s+([a-zA-Z0-9_]+)\s*\[\s*\]\s*=\s*\{([^;]+)\};""", setOf(RegexOption.DOT_MATCHES_ALL))
+        val u16Regex = Regex("""u16\s+([a-zA-Z0-9_]+)\s*\[\s*\]\s*=\s*\{([^;]+)\};""", setOf(RegexOption.DOT_MATCHES_ALL))
+        val numToken = Regex("""0x[0-9A-Fa-f]+|-?\d+""")
+
+        fun parseNums(body: String): List<Int> = numToken.findAll(body).map { m ->
+            val s = m.value
+            if (s.startsWith("0x", true)) s.drop(2).toIntOrNull(16)?.toShort()?.toInt() ?: 0
+            else s.toIntOrNull() ?: 0
+        }.toList()
+
+        s16Regex.findAll(text).forEach { m -> valArrays[m.groupValues[1]] = parseNums(m.groupValues[2]) }
+        u16Regex.findAll(text).forEach { m -> idxArrays[m.groupValues[1]] = parseNums(m.groupValues[2]).map { it and 0xFFFF } }
+
+        val structRegex = Regex("""struct\s+Animation\s+([a-zA-Z0-9_]+)\s*=\s*\{([^}]+)\};""", setOf(RegexOption.DOT_MATCHES_ALL))
+        return structRegex.findAll(text).mapNotNull { m ->
+            val name = m.groupValues[1].take(24)
+            val fields = m.groupValues[2].split(',').map { it.substringBefore("//").trim() }.filter { it.isNotEmpty() }
+            if (fields.size < 8) return@mapNotNull null
+            val flagStr = fields[0]
+            var flags = 0
+            if (flagStr.contains("NOLOOP")) flags = flags or com.example.data.AnimFlags.NOLOOP
+            if (flagStr.contains("BACKWARD")) flags = flags or com.example.data.AnimFlags.BACKWARD
+            if (flagStr.contains("HOR_TRANS")) flags = flags or com.example.data.AnimFlags.HOR_TRANS
+            if (flagStr.contains("VERT_TRANS")) flags = flags or com.example.data.AnimFlags.VERT_TRANS
+            val yDiv = fields[1].toIntOrNull() ?: 100
+            val startF = fields[2].toIntOrNull() ?: 0
+            val loopS = fields[3].toIntOrNull() ?: 0
+            val loopE = (fields[4].toIntOrNull() ?: 30).coerceAtLeast(1)
+            val vals = valArrays[fields[6]].orEmpty()
+            val idxs = idxArrays[fields[7]].orEmpty()
+
+            val tracks = LinkedHashMap<Int, List<com.example.data.Keyframe>>()
+            var nodeIdx = 0
+            var cursor = 0
+            while (cursor + 5 < idxs.size && vals.isNotEmpty()) {
+                val lenX = idxs[cursor].coerceAtLeast(1); val offX = idxs[cursor + 1]
+                val lenY = idxs[cursor + 2].coerceAtLeast(1); val offY = idxs[cursor + 3]
+                val lenZ = idxs[cursor + 4].coerceAtLeast(1); val offZ = idxs[cursor + 5]
+                val count = maxOf(lenX, lenY, lenZ).coerceAtMost(24)
+                val kfs = (0 until count).map { i ->
+                    val rx = vals.getOrElse((offX + i.coerceAtMost(lenX - 1)).coerceAtLeast(0)) { 0 } * 360f / 65536f
+                    val ry = vals.getOrElse((offY + i.coerceAtMost(lenY - 1)).coerceAtLeast(0)) { 0 } * 360f / 65536f
+                    val rz = vals.getOrElse((offZ + i.coerceAtMost(lenZ - 1)).coerceAtLeast(0)) { 0 } * 360f / 65536f
+                    val frame = if (count == 1) 0 else (i * loopE / (count - 1))
+                    com.example.data.Keyframe(frame = frame, rx = rx, ry = ry, rz = rz)
+                }
+                if (kfs.any { it.rx != 0f || it.ry != 0f || it.rz != 0f }) {
+                    tracks[nodeIdx] = kfs
+                }
+                nodeIdx++
+                cursor += 6
+            }
+            RawParsedAnim(sanitizeSymbolName(name, "anim_imported"), flags, yDiv, startF, loopS, loopE, tracks)
+        }.toList()
+    }
+
+    private fun parseCTextures(text: String): List<com.example.data.TextureAsset> {
+        val result = mutableListOf<com.example.data.TextureAsset>()
+        val numToken = Regex("""0x[0-9A-Fa-f]+""")
+        val texRegex = Regex("""Texture\s+([a-zA-Z0-9_]+)\s*\[\s*\]\s*=\s*\{([^;]+)\};""", setOf(RegexOption.DOT_MATCHES_ALL))
+        val tluts = HashMap<String, List<Int>>()
+        val arrays = LinkedHashMap<String, List<Int>>()
+
+        texRegex.findAll(text).forEach { m ->
+            val name = m.groupValues[1]
+            val words = numToken.findAll(m.groupValues[2]).mapNotNull { it.value.drop(2).toIntOrNull(16) }.toList()
+            if (name.endsWith("_tlut", ignoreCase = true)) {
+                tluts[name.removeSuffix("_tlut").lowercase()] = words
+            } else if (words.isNotEmpty()) {
+                arrays[name] = words
+            }
+        }
+
+        fun rgba16ToHex(w: Int): String {
+            if ((w and 1) == 0 && w == 0) return "00000000"
+            val r = (((w shr 11) and 0x1F) * 255 / 31).coerceIn(0, 255)
+            val g = (((w shr 6) and 0x1F) * 255 / 31).coerceIn(0, 255)
+            val b = (((w shr 1) and 0x1F) * 255 / 31).coerceIn(0, 255)
+            return "%02X%02X%02X".format(r, g, b)
+        }
+
+        arrays.forEach { (rawName, data) ->
+            val lower = rawName.lowercase()
+            val (pixels, fmt) = when {
+                lower.endsWith("_ci4") -> {
+                    val base = lower.removeSuffix("_ci4")
+                    val pal = tluts[base].orEmpty()
+                    if (pal.isEmpty()) return@forEach
+                    val expanded = data.flatMap { b ->
+                        listOf(pal.getOrElse((b shr 4) and 0xF) { 0 }, pal.getOrElse(b and 0xF) { 0 })
+                    }.map(::rgba16ToHex)
+                    expanded to "CI4"
+                }
+                lower.endsWith("_ci8") -> {
+                    val base = lower.removeSuffix("_ci8")
+                    val pal = tluts[base].orEmpty()
+                    if (pal.isEmpty()) return@forEach
+                    val expanded = data.map { idx -> rgba16ToHex(pal.getOrElse(idx and 0xFF) { 0 }) }
+                    expanded to "CI8"
+                }
+                else -> data.map(::rgba16ToHex) to "RGBA16"
+            }
+            val side = when (pixels.size) {
+                256 -> 16
+                1024 -> 32
+                4096 -> 64
+                else -> 16
+            }
+            val padded = if (pixels.size >= side * side) pixels.take(side * side)
+            else pixels + List(side * side - pixels.size) { "0F172A" }
+            val cleanName = rawName
+                .removeSuffix("_rgba16").removeSuffix("_ci4").removeSuffix("_ci8")
+                .take(20)
+            result += com.example.data.TextureAsset(
+                name = sanitizeSymbolName(cleanName, "tex_${result.size}"),
+                width = side,
+                height = side,
+                format = fmt,
+                pixelsHex = padded
+            )
+        }
+        return result
+    }
+
+    private fun parseMovesetLua(text: String): List<com.example.data.MovesetAction> {
+        val actRegex = Regex("""(ACT_[A-Z0-9_]+)\s*=\s*allocate_mario_action""")
+        val matches = actRegex.findAll(text).toList()
+        if (matches.isEmpty()) return emptyList()
+        val btn = Regex("""(Y_BUTTON|X_BUTTON|B_BUTTON|Z_TRIG|L_TRIG|A_BUTTON)""").find(text)?.value ?: "Y_BUTTON"
+        val snd = Regex("""(CHAR_SOUND_[A-Z0-9_]+)""").find(text)?.value ?: "CHAR_SOUND_HOOHOO"
+        val fVel = Regex("""forwardVel\s*=\s*(-?\d+(?:\.\d+)?)""").find(text)?.groupValues?.get(1)?.toFloatOrNull() ?: 48f
+        val yVel = Regex("""vel\.y\s*=\s*(-?\d+(?:\.\d+)?)""").find(text)?.groupValues?.get(1)?.toFloatOrNull() ?: 16f
+        return matches.map { m ->
+            val actId = m.groupValues[1]
+            com.example.data.MovesetAction(
+                name = actId.removePrefix("ACT_").replace('_', ' ').lowercase()
+                    .replaceFirstChar { it.uppercase() }.take(20),
+                actionId = actId,
+                triggerButton = btn,
+                forwardVel = fVel,
+                upwardVel = yVel,
+                soundRef = snd,
+                luaCode = text.trim()
+            )
+        }
     }
 
     private fun parseRawLevelScript(baseName: String, bytes: ByteArray): StudioProject {

@@ -49,6 +49,23 @@ data class GeneratedAnimPatch(
     val keyframesByBoneName: Map<String, List<Keyframe>>
 )
 
+data class GeneratedTexturePatch(
+    val summary: String,
+    val textureName: String,
+    val scriptCode: String
+)
+
+data class GeneratedMovesetPatch(
+    val summary: String,
+    val moveName: String,
+    val actionId: String,
+    val triggerButton: String,
+    val forwardVel: Float,
+    val upwardVel: Float,
+    val soundRef: String,
+    val luaCode: String
+)
+
 class GeminiModdingRepository {
     private val systemText = content {
         text(
@@ -138,6 +155,33 @@ class GeminiModdingRepository {
             }
         )
 
+    private val texturePatchSchema = Schema.obj(
+        properties = mapOf(
+            "summary" to Schema.string(description = "One-line description of the pixel texture"),
+            "textureName" to Schema.string(description = "snake_case file name without extension"),
+            "scriptCode" to Schema.string(
+                description = "CoopForge Texture DSL using ONLY newline-separated commands: fill #HEX, rect x y w h #HEX, circle cx cy r #HEX, pixel x y #HEX, line x0 y0 x1 y1 #HEX, checker size #HEX1 #HEX2, vgrad #TOP #BOTTOM, hgrad #LEFT #RIGHT"
+            )
+        )
+    )
+
+    private val movesetPatchSchema = Schema.obj(
+        properties = mapOf(
+            "summary" to Schema.string(description = "One-line summary of the custom moveset action"),
+            "moveName" to Schema.string(description = "Short human-readable move name"),
+            "actionId" to Schema.string(description = "UPPER_SNAKE_CASE starting with ACT_"),
+            "triggerButton" to Schema.enumeration(listOf("Y_BUTTON", "X_BUTTON", "B_BUTTON", "Z_TRIG", "L_TRIG", "A_BUTTON")),
+            "forwardVel" to Schema.double(),
+            "upwardVel" to Schema.double(),
+            "soundRef" to Schema.enumeration(
+                listOf("CHAR_SOUND_HOOHOO", "CHAR_SOUND_YAHOO", "CHAR_SOUND_PUNCH_HOO", "CHAR_SOUND_PUNCH_YAH", "CHAR_SOUND_WAH2", "CHAR_SOUND_OKEY_DOKEY")
+            ),
+            "luaCode" to Schema.string(
+                description = "Complete sm64coopdx Lua script using allocate_mario_action, hook_mario_action, and hook_event(HOOK_MARIO_UPDATE, ...)"
+            )
+        )
+    )
+
     private val primaryChat by lazy { chatModel("gemini-4-hydrogen", ThinkingLevel.LOW) }
     private val fallbackChat by lazy { chatModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
 
@@ -146,6 +190,12 @@ class GeminiModdingRepository {
 
     private val primaryAnim by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, animPatchSchema) }
     private val fallbackAnim by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, animPatchSchema) }
+
+    private val primaryTexture by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, texturePatchSchema) }
+    private val fallbackTexture by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, texturePatchSchema) }
+
+    private val primaryMoveset by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, movesetPatchSchema) }
+    private val fallbackMoveset by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, movesetPatchSchema) }
 
     private fun isTransient(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -292,6 +342,49 @@ class GeminiModdingRepository {
             name = com.example.data.sanitizeSymbolName(patch.clipName, "anim_ai"),
             loopEnd = patch.loopEnd,
             tracks = tracks
+        )
+    }
+
+    suspend fun generateTextureScript(description: String, size: Int = 16): GeneratedTexturePatch {
+        val rawJson = runWithFallback(primaryTexture, fallbackTexture) { model ->
+            val prompt = "Design a crisp ${size}x${size} pixel-art SM64 character emblem/texture for: \"$description\". " +
+                "Coordinates range from 0 to ${size - 1}. Output ONLY valid CoopForge Texture DSL commands " +
+                "(fill #RRGGBB, rect x y w h #RRGGBB, circle cx cy r #RRGGBB, pixel x y #RRGGBB, line x0 y0 x1 y1 #RRGGBB, " +
+                "checker size #C1 #C2, vgrad #TOP #BOT, hgrad #LEFT #RIGHT), one command per line. Use vibrant N64-style contrast."
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
+            sb.toString()
+        }
+        val o = JSONObject(rawJson)
+        return GeneratedTexturePatch(
+            summary = o.optString("summary", "Generated texture script"),
+            textureName = com.example.data.sanitizeSymbolName(o.optString("textureName", "custom_tex"), "custom_tex"),
+            scriptCode = o.optString("scriptCode", "fill #38BDF8\ncircle 8 8 5 #F8FAFC")
+        )
+    }
+
+    suspend fun generateMovesetAction(description: String, modSym: String, animNames: List<String>): GeneratedMovesetPatch {
+        val animHint = if (animNames.isEmpty()) "none" else animNames.joinToString(", ")
+        val rawJson = runWithFallback(primaryMoveset, fallbackMoveset) { model ->
+            val prompt = "Write a custom sm64coopdx Lua moveset action for character '$modSym' matching: \"$description\". " +
+                "Available animation clip names: [$animHint]. " +
+                "Use allocate_mario_action, hook_mario_action, play_character_sound, and hook_event(HOOK_MARIO_UPDATE, ...). " +
+                "Keep velocities sensible (forwardVel 0..90, upwardVel -80..80) and Lua syntax strictly balanced with 'end'."
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
+            sb.toString()
+        }
+        val o = JSONObject(rawJson)
+        val rawAct = o.optString("actionId", "ACT_CUSTOM_MOVE").uppercase().replace(Regex("[^A-Z0-9_]+"), "_")
+        return GeneratedMovesetPatch(
+            summary = o.optString("summary", "Generated moveset action"),
+            moveName = o.optString("moveName", "Custom Move"),
+            actionId = if (rawAct.startsWith("ACT_")) rawAct else "ACT_$rawAct",
+            triggerButton = o.optString("triggerButton", "Y_BUTTON"),
+            forwardVel = o.optDouble("forwardVel", 48.0).toFloat().coerceIn(0f, 120f),
+            upwardVel = o.optDouble("upwardVel", 16.0).toFloat().coerceIn(-100f, 100f),
+            soundRef = o.optString("soundRef", "CHAR_SOUND_HOOHOO"),
+            luaCode = o.optString("luaCode", "")
         )
     }
 }

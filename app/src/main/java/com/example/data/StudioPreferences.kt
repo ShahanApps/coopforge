@@ -13,6 +13,7 @@ data class StudioSettings(
     val geminiEnabled: Boolean = false,
     val defaultBigEndian: Boolean = true,
     val defaultDynosZip: Boolean = true,
+    val compactHdPack: Boolean = true,
     val showViewportGrid: Boolean = true,
     val showViewportAxes: Boolean = true
 )
@@ -22,6 +23,7 @@ class StudioPreferences(private val context: Context) {
         val GEMINI_ENABLED = booleanPreferencesKey("gemini_enabled")
         val BIG_ENDIAN = booleanPreferencesKey("default_big_endian")
         val DYNOS_ZIP = booleanPreferencesKey("default_dynos_zip")
+        val COMPACT_HD_PACK = booleanPreferencesKey("compact_hd_pack")
         val SHOW_GRID = booleanPreferencesKey("show_viewport_grid")
         val SHOW_AXES = booleanPreferencesKey("show_viewport_axes")
     }
@@ -31,6 +33,7 @@ class StudioPreferences(private val context: Context) {
             geminiEnabled = prefs[Keys.GEMINI_ENABLED] ?: false,
             defaultBigEndian = prefs[Keys.BIG_ENDIAN] ?: true,
             defaultDynosZip = prefs[Keys.DYNOS_ZIP] ?: true,
+            compactHdPack = prefs[Keys.COMPACT_HD_PACK] ?: true,
             showViewportGrid = prefs[Keys.SHOW_GRID] ?: true,
             showViewportAxes = prefs[Keys.SHOW_AXES] ?: true
         )
@@ -46,6 +49,10 @@ class StudioPreferences(private val context: Context) {
 
     suspend fun setDefaultDynosZip(dynosZip: Boolean) {
         context.studioDataStore.edit { it[Keys.DYNOS_ZIP] = dynosZip }
+    }
+
+    suspend fun setCompactHdPack(enabled: Boolean) {
+        context.studioDataStore.edit { it[Keys.COMPACT_HD_PACK] = enabled }
     }
 
     suspend fun setShowGrid(show: Boolean) {

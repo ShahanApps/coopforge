@@ -58,10 +58,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.GeneratedAnimPatch
 import com.example.ai.GeneratedLevelPatch
+import com.example.ai.GeneratedMovesetPatch
+import com.example.ai.GeneratedTexturePatch
 import com.example.codec.Sm64Codecs
+import com.example.codec.TextureScriptEngine
 import com.example.data.ProjectType
 import com.example.data.StarterTemplate
 import com.example.data.StudioProject
+import com.example.data.TextureAsset
 import com.example.data.sanitizeSymbolName
 import com.example.ui.ExportFormat
 import com.example.ui.GeminiUiState
@@ -250,9 +254,10 @@ fun ExportDialog(
     project: StudioProject,
     defaultBigEndian: Boolean,
     defaultDynosZip: Boolean,
+    defaultCompactHd: Boolean = true,
     isHorizontal: Boolean = true,
     onDismiss: () -> Unit,
-    onExport: (ExportFormat, Boolean, Boolean) -> Unit
+    onExport: (ExportFormat, Boolean, Boolean, Boolean) -> Unit
 ) {
     val formats = remember(project.type) {
         when (project.type) {
@@ -286,15 +291,20 @@ fun ExportDialog(
     var selectedFormat by remember(formats) { mutableStateOf(formats.first()) }
     var bigEndian by remember { mutableStateOf(defaultBigEndian) }
     var includeVoices by remember { mutableStateOf(project.actor != null) }
+    var compactHd by remember { mutableStateOf(defaultCompactHd) }
     var showPreview by remember { mutableStateOf(isHorizontal) }
 
-    val previewText = remember(project, selectedFormat, bigEndian, showPreview) {
+    val packStats = remember(project, bigEndian, includeVoices) {
+        Sm64Codecs.computePackStats(project, bigEndian, includeVoices)
+    }
+
+    val previewText = remember(project, selectedFormat, bigEndian, compactHd, showPreview) {
         if (!showPreview) "" else when (selectedFormat) {
-            ExportFormat.LEVEL_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeLevelBinary(project, bigEndian))
-            ExportFormat.ACTOR_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeActorBinary(project, bigEndian))
+            ExportFormat.LEVEL_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeLevelBinary(project, bigEndian, compactHd))
+            ExportFormat.ACTOR_BINARY -> Sm64Codecs.formatHexDump(Sm64Codecs.encodeActorBinary(project, bigEndian, compactHd))
             ExportFormat.CHAR_SELECT_MOD -> Sm64Codecs.generateCharSelectMainLua(project).take(1600)
             ExportFormat.PROJECT_JSON -> com.example.data.StudioJson.encodeProject(project).take(1600)
-            else -> Sm64Codecs.generateSourceFiles(project).entries.firstOrNull()?.let { "${it.key}\n\n${it.value.take(1400)}" }.orEmpty()
+            else -> Sm64Codecs.generateSourceFiles(project, compactHd).entries.firstOrNull()?.let { "${it.key}\n\n${it.value.take(1400)}" }.orEmpty()
         }
     }
 
@@ -351,6 +361,17 @@ fun ExportDialog(
                             }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Compact HD Pack (Render96)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                                Text(
+                                    "${"%.1f".format(packStats.rawBytes / 1024.0)} KB → ${"%.1f".format(packStats.compactBytes / 1024.0)} KB (${packStats.savedPercent}% smaller)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioEmerald
+                                )
+                            }
+                            Switch(checked = compactHd, onCheckedChange = { compactHd = it }, modifier = Modifier.testTag("export_compact_hd_toggle"))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Big-Endian (N64)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
                             Switch(checked = bigEndian, onCheckedChange = { bigEndian = it })
                         }
@@ -363,7 +384,7 @@ fun ExportDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
-                        onClick = { onExport(selectedFormat, bigEndian, includeVoices) },
+                        onClick = { onExport(selectedFormat, bigEndian, includeVoices, compactHd) },
                         colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("confirm_export_button")
                     ) {
@@ -444,6 +465,17 @@ fun ExportDialog(
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Compact HD Pack (Render96)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                        Text(
+                            "${"%.1f".format(packStats.rawBytes / 1024.0)} KB → ${"%.1f".format(packStats.compactBytes / 1024.0)} KB (${packStats.savedPercent}% smaller)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioEmerald
+                        )
+                    }
+                    Switch(checked = compactHd, onCheckedChange = { compactHd = it }, modifier = Modifier.testTag("export_compact_hd_toggle"))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Big-Endian Byte Order (N64)", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
                     Switch(checked = bigEndian, onCheckedChange = { bigEndian = it })
                 }
@@ -469,7 +501,7 @@ fun ExportDialog(
                     )
                 }
                 Button(
-                    onClick = { onExport(selectedFormat, bigEndian, includeVoices) },
+                    onClick = { onExport(selectedFormat, bigEndian, includeVoices, compactHd) },
                     colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_export_button")
                 ) {
@@ -535,25 +567,105 @@ fun ApkGuideDialog(
 }
 
 @Composable
+fun ImportCSourceDialog(
+    isHorizontal: Boolean = true,
+    onDismiss: () -> Unit,
+    onImportC: (name: String, code: String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(if (isHorizontal) 0.86f else 0.94f)
+                .heightIn(max = if (isHorizontal) 360.dp else 560.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(StudioSlate)
+                .border(1.dp, StudioAmber.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber)
+                    Column {
+                        Text("Import C Source Code", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
+                        Text("Paste Fast64/SM64 geo.inc.c, model.inc.c, anims, textures (RGBA16/CI4/CI8), or level script.c", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
+                }
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Project Name (optional)") },
+                placeholder = { Text("e.g. Render96 Mario") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("import_c_name_input")
+            )
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it },
+                label = { Text("SM64 C / Lua Source") },
+                placeholder = { Text("const GeoLayout custom_geo[] = { ... }\n// or OBJECT(...) / COL_VERTEX(...) / Vtx / Texture *_ci4[] / struct Animation") },
+                minLines = if (isHorizontal) 4 else 7,
+                maxLines = if (isHorizontal) 6 else 12,
+                textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).testTag("import_c_code_input")
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onImportC(name.ifBlank { "C Source Import" }, code) },
+                    enabled = code.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
+                    modifier = Modifier.height(48.dp).testTag("confirm_import_c_button")
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Parse & Import")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun GeminiAssistantDialog(
     activeProject: StudioProject?,
     state: GeminiUiState,
+    initialMode: String? = null,
     isHorizontal: Boolean = true,
     onDismiss: () -> Unit,
     onAskChat: (String) -> Unit,
     onGenerateLevel: (String) -> Unit,
     onGenerateAnim: (String) -> Unit,
+    onGenerateTexture: (String) -> Unit,
+    onGenerateMoveset: (String) -> Unit,
     onApplyLevel: (GeneratedLevelPatch) -> Unit,
-    onApplyAnim: (GeneratedAnimPatch) -> Unit
+    onApplyAnim: (GeneratedAnimPatch) -> Unit,
+    onApplyTexture: (GeneratedTexturePatch) -> Unit,
+    onApplyMoveset: (GeneratedMovesetPatch) -> Unit
 ) {
     val availableModes = remember(activeProject?.type) {
         buildList {
             if (activeProject?.type == ProjectType.LEVEL) add("Level Layout")
-            if (activeProject?.actor != null) add("Anim Keys")
+            if (activeProject?.actor != null) {
+                add("Anim Keys")
+                add("Texture DSL")
+                add("Moveset Lua")
+            }
             add("Mod Q&A")
         }
     }
-    var modeIdx by remember(availableModes) { mutableIntStateOf(0) }
+    var modeIdx by remember(availableModes, initialMode) {
+        val idx = initialMode?.let { availableModes.indexOf(it) } ?: 0
+        mutableIntStateOf(if (idx >= 0) idx else 0)
+    }
     var prompt by remember { mutableStateOf("") }
     val currentMode = availableModes.getOrElse(modeIdx) { "Mod Q&A" }
 
@@ -567,7 +679,7 @@ fun GeminiAssistantDialog(
                     .padding(14.dp)
             ) {
                 Text(
-                    "Ready. Pick a mode on the left and enter a prompt to generate sm64coopdx layouts, animation keyframes, or Lua/C answers.",
+                    "Ready. Pick a mode and enter a prompt to generate sm64coopdx layouts, animation keyframes, Texture DSL emblems, custom Moveset Lua, or modding answers.",
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioTextSecondary
                 )
@@ -606,6 +718,48 @@ fun GeminiAssistantDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Add Animation Clip") }
             }
+            is GeminiUiState.TextureReady -> {
+                val previewTex = remember(state.patch) {
+                    val eval = TextureScriptEngine.evaluateScript(state.patch.scriptCode, 16, 16)
+                    TextureAsset(name = state.patch.textureName, width = 16, height = 16, pixelsHex = eval.pixels, scriptCode = state.patch.scriptCode)
+                }
+                val optFmt = remember(previewTex) { TextureScriptEngine.selectOptimalN64Format(previewTex) }
+                StudioCardPanel {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, StudioCyan, RoundedCornerShape(8.dp))
+                        ) {
+                            TexturePixelCanvas(texture = previewTex, showGrid = false, modifier = Modifier.fillMaxSize())
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(state.patch.textureName, style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+                            Text("${state.patch.summary} ($optFmt)", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                        }
+                    }
+                    Button(
+                        onClick = { onApplyTexture(state.patch) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add Texture") }
+                }
+            }
+            is GeminiUiState.MovesetReady -> StudioCardPanel {
+                Text(state.patch.moveName, style = MaterialTheme.typography.titleSmall, color = StudioEmerald)
+                Text(
+                    "${state.patch.actionId} · ${state.patch.triggerButton} · fwd ${state.patch.forwardVel.toInt()} / y ${state.patch.upwardVel.toInt()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+                Text(state.patch.summary, style = MaterialTheme.typography.labelSmall, color = StudioTextPrimary)
+                Button(
+                    onClick = { onApplyMoveset(state.patch) },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = Color(0xFF022419)),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Add Moveset Action") }
+            }
             is GeminiUiState.Error -> Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -617,6 +771,30 @@ fun GeminiAssistantDialog(
                 Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioRuby)
                 Text(state.message, style = MaterialTheme.typography.bodySmall, color = StudioRuby)
             }
+        }
+    }
+
+    val promptLabel = when (currentMode) {
+        "Level Layout" -> "Describe your stage..."
+        "Anim Keys" -> "Describe the motion..."
+        "Texture DSL" -> "Describe the 16x16 emblem/texture..."
+        "Moveset Lua" -> "Describe the custom move..."
+        else -> "Ask about sm64coopdx C / Lua..."
+    }
+    val promptPlaceholder = when (currentMode) {
+        "Level Layout" -> "floating lava arena with 4 coins"
+        "Anim Keys" -> "victory jump raising both arms"
+        "Texture DSL" -> "golden lightning bolt on navy badge"
+        "Moveset Lua" -> "fast air dash that boosts forward"
+        else -> "How do I add a custom wing cap in CS?"
+    }
+    val runGenerate: () -> Unit = {
+        when (currentMode) {
+            "Level Layout" -> onGenerateLevel(prompt)
+            "Anim Keys" -> onGenerateAnim(prompt)
+            "Texture DSL" -> onGenerateTexture(prompt)
+            "Moveset Lua" -> onGenerateMoveset(prompt)
+            else -> onAskChat(prompt)
         }
     }
 
@@ -658,37 +836,15 @@ fun GeminiAssistantDialog(
                         OutlinedTextField(
                             value = prompt,
                             onValueChange = { prompt = it },
-                            label = {
-                                Text(
-                                    when (currentMode) {
-                                        "Level Layout" -> "Describe your stage..."
-                                        "Anim Keys" -> "Describe the motion..."
-                                        else -> "Ask about sm64coopdx C / Lua..."
-                                    }
-                                )
-                            },
-                            placeholder = {
-                                Text(
-                                    when (currentMode) {
-                                        "Level Layout" -> "floating lava arena with 4 coins"
-                                        "Anim Keys" -> "victory jump raising both arms"
-                                        else -> "How do I add a custom wing cap in CS?"
-                                    }
-                                )
-                            },
+                            label = { Text(promptLabel) },
+                            placeholder = { Text(promptPlaceholder) },
                             minLines = 2,
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth().testTag("gemini_prompt_input")
                         )
                     }
                     Button(
-                        onClick = {
-                            when (currentMode) {
-                                "Level Layout" -> onGenerateLevel(prompt)
-                                "Anim Keys" -> onGenerateAnim(prompt)
-                                else -> onAskChat(prompt)
-                            }
-                        },
+                        onClick = runGenerate,
                         enabled = prompt.isNotBlank() && state !is GeminiUiState.Loading,
                         colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("gemini_send_button")
@@ -741,36 +897,14 @@ fun GeminiAssistantDialog(
                 OutlinedTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
-                    label = {
-                        Text(
-                            when (currentMode) {
-                                "Level Layout" -> "Describe your stage..."
-                                "Anim Keys" -> "Describe the motion..."
-                                else -> "Ask about sm64coopdx C / Lua..."
-                            }
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            when (currentMode) {
-                                "Level Layout" -> "floating lava arena with 4 coins and a star"
-                                "Anim Keys" -> "excited victory jump raising both arms"
-                                else -> "How do I add a custom wing cap in CS?"
-                            }
-                        )
-                    },
+                    label = { Text(promptLabel) },
+                    placeholder = { Text(promptPlaceholder) },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth().testTag("gemini_prompt_input")
                 )
                 Button(
-                    onClick = {
-                        when (currentMode) {
-                            "Level Layout" -> onGenerateLevel(prompt)
-                            "Anim Keys" -> onGenerateAnim(prompt)
-                            else -> onAskChat(prompt)
-                        }
-                    },
+                    onClick = runGenerate,
                     enabled = prompt.isNotBlank() && state !is GeminiUiState.Loading,
                     colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
                     modifier = Modifier.fillMaxWidth().testTag("gemini_send_button")

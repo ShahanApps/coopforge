@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -93,6 +94,7 @@ fun HubScreen(
     onFilterChange: (ProjectType?) -> Unit,
     onNewProject: () -> Unit,
     onImportFile: () -> Unit,
+    onPasteCSource: () -> Unit,
     onExportProject: (StudioProject) -> Unit,
     onOpenProject: (StudioProject) -> Unit,
     onDuplicateProject: (StudioProject) -> Unit,
@@ -181,6 +183,20 @@ fun HubScreen(
                         Spacer(Modifier.width(5.dp))
                         Text("Export", maxLines = 1)
                     }
+                }
+                OutlinedButton(
+                    onClick = onPasteCSource,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("hub_paste_c_button")
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import C Source Code", maxLines = 1)
                 }
             }
 
@@ -309,6 +325,21 @@ fun HubScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Export", maxLines = 1)
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onPasteCSource,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("hub_paste_c_button")
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import C Source Code", maxLines = 1)
                 }
             }
             item {

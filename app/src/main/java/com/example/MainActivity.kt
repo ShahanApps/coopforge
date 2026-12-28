@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -72,9 +73,11 @@ import com.example.ui.screens.ApkGuideDialog
 import com.example.ui.screens.ExportDialog
 import com.example.ui.screens.GeminiAssistantDialog
 import com.example.ui.screens.HubScreen
+import com.example.ui.screens.ImportCSourceDialog
 import com.example.ui.screens.LevelEditorScreen
 import com.example.ui.screens.NewProjectDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StarterGuideScreen
 import com.example.ui.theme.CoopForgeTheme
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCyan
@@ -122,6 +125,8 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
     val exportTarget by viewModel.exportTarget.collectAsStateWithLifecycle()
     val showApkGuide by viewModel.showApkGuide.collectAsStateWithLifecycle()
     val showGeminiSheet by viewModel.showGeminiSheet.collectAsStateWithLifecycle()
+    val preferredGeminiMode by viewModel.preferredGeminiMode.collectAsStateWithLifecycle()
+    val showImportCDialog by viewModel.showImportCDialog.collectAsStateWithLifecycle()
     val geminiState by viewModel.geminiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
@@ -251,6 +256,14 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                         modifier = Modifier.testTag("nav_editor")
                     )
                     NavigationRailItem(
+                        selected = destination == StudioDestination.GUIDE,
+                        onClick = { viewModel.setDestination(StudioDestination.GUIDE) },
+                        icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = "Starter Guide") },
+                        label = { Text("Guide", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_guide")
+                    )
+                    NavigationRailItem(
                         selected = destination == StudioDestination.SETTINGS,
                         onClick = { viewModel.setDestination(StudioDestination.SETTINGS) },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
@@ -357,6 +370,14 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                 modifier = Modifier.testTag("nav_editor")
                             )
                             NavigationBarItem(
+                                selected = destination == StudioDestination.GUIDE,
+                                onClick = { viewModel.setDestination(StudioDestination.GUIDE) },
+                                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = "Starter Guide") },
+                                label = { Text("Guide") },
+                                colors = barColors,
+                                modifier = Modifier.testTag("nav_guide")
+                            )
+                            NavigationBarItem(
                                 selected = destination == StudioDestination.SETTINGS,
                                 onClick = { viewModel.setDestination(StudioDestination.SETTINGS) },
                                 icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
@@ -378,13 +399,14 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                             onFilterChange = viewModel::setFilter,
                             onNewProject = { viewModel.setShowNewDialog(true) },
                             onImportFile = { importLauncher.launch(arrayOf("*/*")) },
+                            onPasteCSource = { viewModel.setShowImportCDialog(true) },
                             onExportProject = { viewModel.setExportTarget(it) },
                             onOpenProject = viewModel::openProject,
                             onDuplicateProject = viewModel::duplicateProject,
                             onDeleteProject = viewModel::deleteProject,
                             onOpenApkGuide = { viewModel.setShowApkGuide(true) },
                             onOpenSettings = { viewModel.setDestination(StudioDestination.SETTINGS) },
-                            onOpenGemini = { viewModel.setShowGeminiSheet(true) }
+                            onOpenGemini = { viewModel.openGeminiForMode(null) }
                         )
                         StudioDestination.EDITOR -> {
                             val proj = activeProject
@@ -444,17 +466,43 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
                                     onImportVoiceAudio = viewModel::requestVoiceImport,
                                     onUpdateCharSelect = viewModel::updateCharSelect,
                                     onExportCsMod = {
-                                        viewModel.prepareExport(proj, ExportFormat.CHAR_SELECT_MOD, settings.defaultBigEndian, true)
-                                    }
+                                        viewModel.prepareExport(
+                                            proj,
+                                            ExportFormat.CHAR_SELECT_MOD,
+                                            settings.defaultBigEndian,
+                                            includeVoices = true,
+                                            compactHd = settings.compactHdPack
+                                        )
+                                    },
+                                    geminiEnabled = settings.geminiEnabled,
+                                    onAddTexture = viewModel::addTexture,
+                                    onUpdateTexture = viewModel::updateTexture,
+                                    onDeleteTexture = viewModel::deleteTexture,
+                                    onRunTextureScript = viewModel::runTextureScript,
+                                    onAskGeminiTexture = { viewModel.openGeminiForMode("Texture DSL") },
+                                    onAddMoveset = viewModel::addMoveset,
+                                    onUpdateMoveset = viewModel::updateMoveset,
+                                    onDeleteMoveset = viewModel::deleteMoveset,
+                                    onAskGeminiMoveset = { viewModel.openGeminiForMode("Moveset Lua") }
                                 )
                             }
                         }
+                        StudioDestination.GUIDE -> StarterGuideScreen(
+                            geminiEnabled = settings.geminiEnabled,
+                            hasActiveProject = activeProject != null,
+                            isHorizontal = isHorizontal,
+                            onCreateProject = { viewModel.setShowNewDialog(true) },
+                            onOpenEditor = onEditorTabClick,
+                            onOpenSettings = { viewModel.setDestination(StudioDestination.SETTINGS) },
+                            onOpenApkGuide = { viewModel.setShowApkGuide(true) }
+                        )
                         StudioDestination.SETTINGS -> SettingsScreen(
                             settings = settings,
                             isHorizontal = isHorizontal,
                             onSetGeminiEnabled = viewModel::setGeminiEnabled,
                             onSetBigEndian = viewModel::setDefaultBigEndian,
                             onSetDynosZip = viewModel::setDefaultDynosZip,
+                            onSetCompactHdPack = viewModel::setCompactHdPack,
                             onSetShowGrid = viewModel::setShowGrid,
                             onSetShowAxes = viewModel::setShowAxes,
                             onOpenApkGuide = { viewModel.setShowApkGuide(true) }
@@ -472,14 +520,23 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
             )
         }
 
+        if (showImportCDialog) {
+            ImportCSourceDialog(
+                isHorizontal = isHorizontal,
+                onDismiss = { viewModel.setShowImportCDialog(false) },
+                onImportC = viewModel::importCSourceCode
+            )
+        }
+
         exportTarget?.let { target ->
             ExportDialog(
                 project = target,
                 defaultBigEndian = settings.defaultBigEndian,
                 defaultDynosZip = settings.defaultDynosZip,
+                defaultCompactHd = settings.compactHdPack,
                 isHorizontal = isHorizontal,
                 onDismiss = { viewModel.setExportTarget(null) },
-                onExport = { fmt, be, voices -> viewModel.prepareExport(target, fmt, be, voices) }
+                onExport = { fmt, be, voices, compactHd -> viewModel.prepareExport(target, fmt, be, voices, compactHd) }
             )
         }
 
@@ -494,13 +551,18 @@ fun CoopForgeApp(viewModel: StudioViewModel = viewModel()) {
             GeminiAssistantDialog(
                 activeProject = activeProject,
                 state = geminiState,
+                initialMode = preferredGeminiMode,
                 isHorizontal = isHorizontal,
                 onDismiss = { viewModel.setShowGeminiSheet(false) },
                 onAskChat = viewModel::askGeminiChat,
                 onGenerateLevel = viewModel::generateLevelWithGemini,
                 onGenerateAnim = viewModel::generateAnimWithGemini,
+                onGenerateTexture = viewModel::generateTextureWithGemini,
+                onGenerateMoveset = viewModel::generateMovesetWithGemini,
                 onApplyLevel = viewModel::applyLevelPatch,
-                onApplyAnim = viewModel::applyAnimPatch
+                onApplyAnim = viewModel::applyAnimPatch,
+                onApplyTexture = viewModel::applyTexturePatch,
+                onApplyMoveset = viewModel::applyMovesetPatch
             )
         }
     }

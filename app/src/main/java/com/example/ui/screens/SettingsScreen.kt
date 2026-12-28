@@ -43,6 +43,7 @@ fun SettingsScreen(
     onSetGeminiEnabled: (Boolean) -> Unit,
     onSetBigEndian: (Boolean) -> Unit,
     onSetDynosZip: (Boolean) -> Unit,
+    onSetCompactHdPack: (Boolean) -> Unit,
     onSetShowGrid: (Boolean) -> Unit,
     onSetShowAxes: (Boolean) -> Unit,
     onOpenApkGuide: () -> Unit,
@@ -78,7 +79,7 @@ fun SettingsScreen(
                 )
             }
             Text(
-                "When turned on, adds a sparkle button to draft SM64 level layouts, bone keyframe animations, and answer Character Select Lua/C questions.",
+                "When turned on, adds a sparkle button to draft SM64 level layouts, bone keyframe animations, Texture DSL scripts, Moveset Lua actions, and answer modding questions.",
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioTextSecondary
             )
@@ -88,6 +89,13 @@ fun SettingsScreen(
     val exportCard: @Composable () -> Unit = {
         StudioCardPanel {
             Text("Export Defaults", style = MaterialTheme.typography.titleMedium, color = StudioCyan)
+            SettingToggleRow(
+                title = "Compact HD Pack (Render96 Style)",
+                subtitle = "Uses CI4/CI8 indexed textures, shared meshes, vertex/anim pooling, dedup & Deflate-9 trailers.",
+                checked = settings.compactHdPack,
+                tag = "settings_compact_hd_toggle",
+                onChange = onSetCompactHdPack
+            )
             SettingToggleRow(
                 title = "Big-Endian Binary (N64 Standard)",
                 subtitle = "Toggle off for little-endian PC binary byte order.",

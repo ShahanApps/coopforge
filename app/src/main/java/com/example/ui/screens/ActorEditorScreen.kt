@@ -30,8 +30,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,8 +53,10 @@ import com.example.data.GeoNodeType
 import com.example.data.Keyframe
 import com.example.data.MeshShape
 import com.example.data.MotionPreset
+import com.example.data.MovesetAction
 import com.example.data.ProjectType
 import com.example.data.StudioProject
+import com.example.data.TextureAsset
 import com.example.data.VoicePreset
 import com.example.data.VoiceSlot
 import com.example.render.ActorViewport3D
@@ -107,18 +109,46 @@ fun ActorEditorScreen(
     onImportVoiceAudio: (String) -> Unit,
     onUpdateCharSelect: (CharSelectConfig) -> Unit,
     onExportCsMod: () -> Unit,
+    geminiEnabled: Boolean,
+    onAddTexture: (TextureAsset) -> Unit,
+    onUpdateTexture: (TextureAsset) -> Unit,
+    onDeleteTexture: (String) -> Unit,
+    onRunTextureScript: (String, String) -> Unit,
+    onAskGeminiTexture: () -> Unit,
+    onAddMoveset: (MovesetAction) -> Unit,
+    onUpdateMoveset: (MovesetAction) -> Unit,
+    onDeleteMoveset: (String) -> Unit,
+    onAskGeminiMoveset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val actor = project.actor ?: ActorDocument()
     val activeClip = actor.animations.firstOrNull { it.id == actor.activeAnimId } ?: actor.animations.firstOrNull()
     val initialTab = when (project.type) {
         ProjectType.ANIMATION -> 1
-        ProjectType.VOICE_PACK -> 2
-        ProjectType.CHAR_SELECT -> 3
+        ProjectType.VOICE_PACK -> 3
+        ProjectType.CHAR_SELECT -> 5
         else -> 0
     }
     var activeTab by remember(project.id) { mutableIntStateOf(initialTab) }
-    val tabs = listOf("Geo", "Animate", "Voices", "[CS] Mod")
+    val tabs = listOf("Geo", "Animate", "Textures", "Voices", "Moveset", "[CS] Mod", "Preview")
+
+    val tabBar: @Composable () -> Unit = {
+        ScrollableTabRow(
+            selectedTabIndex = activeTab,
+            edgePadding = 8.dp,
+            containerColor = StudioSlate,
+            contentColor = StudioCyan
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                Tab(
+                    selected = activeTab == idx,
+                    onClick = { activeTab = idx },
+                    text = { Text(label, maxLines = 1) },
+                    modifier = Modifier.testTag("actor_tab_${idx}")
+                )
+            }
+        }
+    }
 
     val viewport: @Composable (Modifier) -> Unit = { m ->
         ActorViewport3D(
@@ -136,20 +166,7 @@ fun ActorEditorScreen(
 
     val inspector: @Composable (Modifier) -> Unit = { m ->
         Column(modifier = m) {
-            TabRow(
-                selectedTabIndex = activeTab,
-                containerColor = StudioSlate,
-                contentColor = StudioCyan
-            ) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = activeTab == idx,
-                        onClick = { activeTab = idx },
-                        text = { Text(label, maxLines = 1) },
-                        modifier = Modifier.testTag("actor_tab_${idx}")
-                    )
-                }
-            }
+            tabBar()
             when (activeTab) {
                 0 -> GeoTreeTab(actor, selectedNodeId, onSelectNode, onAddNode, onUpdateNode, onDeleteNode)
                 1 -> AnimationEditorPanel(
@@ -175,12 +192,29 @@ fun ActorEditorScreen(
                     onMirrorPose = onMirrorPose,
                     onUpdateClip = onUpdateClip
                 )
-                2 -> VoiceDesignerPanel(
+                2 -> TextureMakerPanel(
+                    project = project,
+                    geminiEnabled = geminiEnabled,
+                    onAddTexture = onAddTexture,
+                    onUpdateTexture = onUpdateTexture,
+                    onDeleteTexture = onDeleteTexture,
+                    onRunScript = onRunTextureScript,
+                    onAskGeminiTexture = onAskGeminiTexture
+                )
+                3 -> VoiceDesignerPanel(
                     project = project,
                     onApplyPreset = onApplyVoicePreset,
                     onUpdateSlot = onUpdateVoiceSlot,
                     onPreviewSlot = onPreviewVoice,
                     onImportAudioForSlot = onImportVoiceAudio
+                )
+                4 -> MovesetMakerPanel(
+                    project = project,
+                    geminiEnabled = geminiEnabled,
+                    onAddMoveset = onAddMoveset,
+                    onUpdateMoveset = onUpdateMoveset,
+                    onDeleteMoveset = onDeleteMoveset,
+                    onAskGeminiMoveset = onAskGeminiMoveset
                 )
                 else -> CharSelectPanel(
                     project = project,
@@ -191,13 +225,25 @@ fun ActorEditorScreen(
         }
     }
 
-    if (isExpanded) {
+    if (activeTab == 6) {
+        Column(modifier = modifier.fillMaxSize()) {
+            tabBar()
+            ModPreviewPanel(
+                project = project,
+                showGrid = showGrid,
+                showAxes = showAxes,
+                onPreviewVoice = onPreviewVoice,
+                onExportMod = onExportCsMod,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+        }
+    } else if (isExpanded) {
         Row(
             modifier = modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            viewport(Modifier.weight(0.95f).fillMaxSize())
-            inspector(Modifier.weight(1.2f).fillMaxSize().background(StudioSlate, RoundedCornerShape(16.dp)).border(1.dp, StudioBorder, RoundedCornerShape(16.dp)))
+            viewport(Modifier.weight(0.92f).fillMaxSize())
+            inspector(Modifier.weight(1.28f).fillMaxSize().background(StudioSlate, RoundedCornerShape(16.dp)).border(1.dp, StudioBorder, RoundedCornerShape(16.dp)))
         }
     } else {
         Column(modifier = modifier.fillMaxSize()) {

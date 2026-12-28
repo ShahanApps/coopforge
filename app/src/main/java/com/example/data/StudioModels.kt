@@ -296,13 +296,89 @@ data class CharSelectConfig(
     val palette: CharPalette = CharPalette()
 )
 
+data class TextureAsset(
+    val id: String = newId(),
+    val name: String = "emblem_icon",
+    val width: Int = 16,
+    val height: Int = 16,
+    val format: String = "RGBA16",
+    val pixelsHex: List<String> = defaultEmblemPixels(),
+    val scriptCode: String = DEFAULT_TEXTURE_SCRIPT
+)
+
+data class MovesetAction(
+    val id: String = newId(),
+    val name: String = "Air Dash",
+    val actionId: String = "ACT_CUSTOM_DASH",
+    val triggerButton: String = "Y_BUTTON",
+    val forwardVel: Float = 52f,
+    val upwardVel: Float = 18f,
+    val animRef: String = "",
+    val soundRef: String = "CHAR_SOUND_HOOHOO",
+    val luaCode: String = ""
+)
+
 data class ActorDocument(
     val geoNodes: List<GeoNode> = emptyList(),
     val animations: List<AnimationClip> = emptyList(),
     val activeAnimId: String? = null,
     val voicePack: VoicePackDocument = VoicePackDocument(),
-    val charSelect: CharSelectConfig = CharSelectConfig()
+    val charSelect: CharSelectConfig = CharSelectConfig(),
+    val textures: List<TextureAsset> = emptyList(),
+    val movesets: List<MovesetAction> = emptyList()
 )
+
+const val DEFAULT_TEXTURE_SCRIPT =
+    "fill #EF4444\ncircle 8 8 6 #F8FAFC\nrect 6 5 1 6 #0F172A\nrect 9 5 1 6 #0F172A\nline 6 5 8 8 #0F172A\nline 9 5 8 8 #0F172A"
+
+fun defaultEmblemPixels(): List<String> {
+    val size = 16
+    return List(size * size) { idx ->
+        val x = idx % size
+        val y = idx / size
+        val dx = x + 0.5f - 8f
+        val dy = y + 0.5f - 8f
+        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+        when {
+            dist > 6.2f -> "EF4444"
+            (x == 6 || x == 9) && y in 5..10 -> "0F172A"
+            (x == 7 || x == 8) && y == 7 -> "0F172A"
+            else -> "F8FAFC"
+        }
+    }
+}
+
+fun buildMovesetLua(modSym: String, action: MovesetAction): String {
+    val safeFn = sanitizeSymbolName(action.name, "custom_move")
+    val btnConst = action.triggerButton.ifBlank { "Y_BUTTON" }
+    val actConst = action.actionId.uppercase().replace(Regex("[^A-Z0-9_]+"), "_").ifBlank { "ACT_CUSTOM_MOVE" }
+    return """-- Move: ${action.name} ($actConst)
+local $actConst = allocate_mario_action(ACT_GROUP_AIRBORNE | ACT_FLAG_AIR)
+
+local function act_${safeFn}(m)
+    if m.actionTimer == 0 then
+        m.forwardVel = ${"%.1f".format(action.forwardVel)}
+        m.vel.y = ${"%.1f".format(action.upwardVel)}
+        play_character_sound(m, ${action.soundRef})
+    end
+    common_air_action_step(m, ACT_FREEFALL_LAND, CHAR_ANIM_GENERAL_FALL, AIR_STEP_NONE)
+    m.actionTimer = m.actionTimer + 1
+    if m.actionTimer > 18 then
+        return set_mario_action(m, ACT_FREEFALL, 0)
+    end
+    return 0
+end
+
+hook_mario_action($actConst, act_${safeFn})
+
+hook_event(HOOK_MARIO_UPDATE, function(m)
+    if m.playerIndex ~= 0 then return end
+    if (m.controller.buttonPressed & $btnConst) ~= 0 and m.action ~= $actConst then
+        -- Scope to ${modSym} when using Character Select
+        set_mario_action(m, $actConst, 0)
+    end
+end)"""
+}
 
 data class StudioProject(
     val id: String = newId(),
@@ -625,6 +701,34 @@ object StudioJson {
                 put("cap", c.palette.cap)
             })
         })
+        put("textures", JSONArray().apply {
+            d.textures.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("name", t.name)
+                    put("width", t.width)
+                    put("height", t.height)
+                    put("format", t.format)
+                    put("scriptCode", t.scriptCode)
+                    put("pixelsHex", JSONArray(t.pixelsHex))
+                })
+            }
+        })
+        put("movesets", JSONArray().apply {
+            d.movesets.forEach { mv ->
+                put(JSONObject().apply {
+                    put("id", mv.id)
+                    put("name", mv.name)
+                    put("actionId", mv.actionId)
+                    put("triggerButton", mv.triggerButton)
+                    put("forwardVel", mv.forwardVel.toDouble())
+                    put("upwardVel", mv.upwardVel.toDouble())
+                    put("animRef", mv.animRef)
+                    put("soundRef", mv.soundRef)
+                    put("luaCode", mv.luaCode)
+                })
+            }
+        })
     }
 
     fun decodeActor(o: JSONObject): ActorDocument {
@@ -752,12 +856,52 @@ object StudioJson {
         } else {
             CharSelectConfig()
         }
+        val textures = mutableListOf<TextureAsset>()
+        o.optJSONArray("textures")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                val pArr = t.optJSONArray("pixelsHex")
+                val px = if (pArr != null) {
+                    List(pArr.length()) { idx -> pArr.optString(idx, "0F172A") }
+                } else {
+                    defaultEmblemPixels()
+                }
+                textures += TextureAsset(
+                    id = t.optString("id", newId()),
+                    name = t.optString("name", "tex_$i"),
+                    width = t.optInt("width", 16).coerceIn(8, 32),
+                    height = t.optInt("height", 16).coerceIn(8, 32),
+                    format = t.optString("format", "RGBA16"),
+                    pixelsHex = px,
+                    scriptCode = t.optString("scriptCode", DEFAULT_TEXTURE_SCRIPT)
+                )
+            }
+        }
+        val movesets = mutableListOf<MovesetAction>()
+        o.optJSONArray("movesets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val mv = arr.getJSONObject(i)
+                movesets += MovesetAction(
+                    id = mv.optString("id", newId()),
+                    name = mv.optString("name", "Move ${i + 1}"),
+                    actionId = mv.optString("actionId", "ACT_CUSTOM_${i + 1}"),
+                    triggerButton = mv.optString("triggerButton", "Y_BUTTON"),
+                    forwardVel = mv.optDouble("forwardVel", 48.0).toFloat(),
+                    upwardVel = mv.optDouble("upwardVel", 16.0).toFloat(),
+                    animRef = mv.optString("animRef", ""),
+                    soundRef = mv.optString("soundRef", "CHAR_SOUND_HOOHOO"),
+                    luaCode = mv.optString("luaCode", "")
+                )
+            }
+        }
         return ActorDocument(
             geoNodes = nodes,
             animations = anims,
             activeAnimId = if (o.isNull("activeAnimId")) anims.firstOrNull()?.id else o.optString("activeAnimId", anims.firstOrNull()?.id),
             voicePack = VoicePackDocument(vpObj?.optString("presetName", "Bright Hero") ?: "Bright Hero", slots),
-            charSelect = cs
+            charSelect = cs,
+            textures = textures,
+            movesets = movesets
         )
     }
 }
