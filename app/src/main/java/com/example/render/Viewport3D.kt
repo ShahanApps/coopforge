@@ -50,6 +50,7 @@ import com.example.data.GeoNode
 import com.example.data.LevelDocument
 import com.example.data.MeshShape
 import com.example.data.NoSmoothZone
+import com.example.data.PlatformShape
 import com.example.input.LocalGamepadState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
@@ -157,6 +158,67 @@ private fun boxFaces(center: V3, sx: Float, sy: Float, sz: Float): List<List<V3>
         listOf(v[3], v[7], v[6], v[2]), // top
         listOf(v[0], v[1], v[5], v[4])  // bottom
     )
+}
+
+private fun platformFaces(center: V3, sx: Float, sy: Float, sz: Float, shape: PlatformShape): List<List<V3>> {
+    val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
+    return when (shape) {
+        PlatformShape.BOX -> boxFaces(center, sx, sy, sz)
+        PlatformShape.CYLINDER -> shapeLocalFaces(MeshShape.CYLINDER, sx, sy, sz).map { face -> face.map { it + center } }
+        PlatformShape.PYRAMID -> shapeLocalFaces(MeshShape.PYRAMID, sx, sy, sz).map { face -> face.map { it + center } }
+        PlatformShape.RAMP_N, PlatformShape.RAMP_S, PlatformShape.RAMP_E, PlatformShape.RAMP_W -> {
+            // Wedge ramp rising toward N (-Z), S (+Z), E (+X), or W (-X)
+            val b0 = V3(center.x - hx, center.y - hy, center.z - hz) // NW bottom
+            val b1 = V3(center.x + hx, center.y - hy, center.z - hz) // NE bottom
+            val b2 = V3(center.x + hx, center.y - hy, center.z + hz) // SE bottom
+            val b3 = V3(center.x - hx, center.y - hy, center.z + hz) // SW bottom
+            val t0 = V3(center.x - hx, center.y + hy, center.z - hz) // NW top
+            val t1 = V3(center.x + hx, center.y + hy, center.z - hz) // NE top
+            val t2 = V3(center.x + hx, center.y + hy, center.z + hz) // SE top
+            val t3 = V3(center.x - hx, center.y + hy, center.z + hz) // SW top
+            when (shape) {
+                PlatformShape.RAMP_N -> listOf(
+                    listOf(b3, b2, t1, t0), // sloped deck facing S/up
+                    listOf(b1, b0, t0, t1), // tall back N wall
+                    listOf(b0, b3, t0),     // W triangle
+                    listOf(b2, b1, t1),     // E triangle
+                    listOf(b0, b1, b2, b3)  // bottom
+                )
+                PlatformShape.RAMP_S -> listOf(
+                    listOf(b0, b1, t2, t3), // sloped deck facing N/up
+                    listOf(b2, b3, t3, t2), // tall back S wall
+                    listOf(b3, b0, t3),     // W triangle
+                    listOf(b1, b2, t2),     // E triangle
+                    listOf(b0, b1, b2, b3)
+                )
+                PlatformShape.RAMP_E -> listOf(
+                    listOf(b0, b3, t2, t1), // sloped deck facing W/up
+                    listOf(b1, b2, t2, t1), // tall back E wall
+                    listOf(b0, b1, t1),     // N triangle
+                    listOf(b3, b2, t2),     // S triangle
+                    listOf(b0, b1, b2, b3)
+                )
+                else -> listOf( // RAMP_W
+                    listOf(b2, b1, t0, t3), // sloped deck facing E/up
+                    listOf(b3, b0, t0, t3), // tall back W wall
+                    listOf(b1, b0, t0),     // N triangle
+                    listOf(b2, b3, t3),     // S triangle
+                    listOf(b0, b1, b2, b3)
+                )
+            }
+        }
+    }
+}
+
+private fun skyboxBrush(skyboxId: String): Brush = when {
+    skyboxId.contains("FLAMING") -> Brush.verticalGradient(listOf(Color(0xFF2D0A06), Color(0xFF1A0908), Color(0xFF0B0707)))
+    skyboxId.contains("HAUNTED") -> Brush.verticalGradient(listOf(Color(0xFF120B24), Color(0xFF0C0A18), Color(0xFF07070D)))
+    skyboxId.contains("DESERT") -> Brush.verticalGradient(listOf(Color(0xFF2B1E08), Color(0xFF171209), Color(0xFF0C0A07)))
+    skyboxId.contains("SNOW") -> Brush.verticalGradient(listOf(Color(0xFF0F263B), Color(0xFF0B1826), Color(0xFF070E16)))
+    skyboxId.contains("PURPLE") -> Brush.verticalGradient(listOf(Color(0xFF1F0C33), Color(0xFF120A1E), Color(0xFF08060E)))
+    skyboxId.contains("GREEN") -> Brush.verticalGradient(listOf(Color(0xFF082419), Color(0xFF081711), Color(0xFF060B09)))
+    skyboxId.contains("ABOVE_CLOUDS") || skyboxId.contains("BELOW_CLOUDS") -> Brush.verticalGradient(listOf(Color(0xFF0E2A47), Color(0xFF0B182B), Color(0xFF070C16)))
+    else -> Brush.verticalGradient(listOf(Color(0xFF0C1D33), StudioObsidian, Color(0xFF090B10)))
 }
 
 private fun shapeLocalFaces(shape: MeshShape, sx: Float, sy: Float, sz: Float): List<List<V3>> {
@@ -269,18 +331,53 @@ fun LevelViewport3D(
     showGrid: Boolean,
     showAxes: Boolean,
     onSelectObject: (String?) -> Unit,
+    cursorCenter: V3? = null,
+    cursorSize: V3 = V3(300f, 80f, 300f),
+    cursorColor: Color = StudioCyan,
+    showOverlayHud: Boolean = true,
+    resetCamTick: Int = 0,
+    zoomCommand: Pair<Int, Float>? = null,
     modifier: Modifier = Modifier
 ) {
-    var yaw by remember { mutableFloatStateOf(32f) }
-    var pitch by remember { mutableFloatStateOf(26f) }
-    var distance by remember { mutableFloatStateOf(2100f) }
+    // Compute a smart framing center & distance from the level's actual platforms
+    val (autoTarget, autoDist) = remember(level.levelId, level.platforms.size) {
+        if (level.platforms.isEmpty()) {
+            V3(0f, 120f, 0f) to 2100f
+        } else {
+            val minX = level.platforms.minOf { it.x - it.width * 0.5f }
+            val maxX = level.platforms.maxOf { it.x + it.width * 0.5f }
+            val minY = level.platforms.minOf { it.y - it.height }
+            val maxY = level.platforms.maxOf { it.y }
+            val minZ = level.platforms.minOf { it.z - it.depth * 0.5f }
+            val maxZ = level.platforms.maxOf { it.z + it.depth * 0.5f }
+            val cx = (minX + maxX) * 0.5f
+            val cy = ((minY + maxY) * 0.5f).coerceAtLeast(40f)
+            val cz = (minZ + maxZ) * 0.5f
+            val span = maxOf(maxX - minX, maxZ - minZ, (maxY - minY) * 1.6f)
+            V3(cx, cy, cz) to (span * 1.15f).coerceIn(1450f, 4600f)
+        }
+    }
+
+    var yaw by remember(level.levelId) { mutableFloatStateOf(30f) }
+    var pitch by remember(level.levelId) { mutableFloatStateOf(28f) }
+    var distance by remember(level.levelId) { mutableFloatStateOf(autoDist) }
     var hitPoints by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
     val gpFlow = LocalGamepadState.current
     val gp by gpFlow.collectAsState()
 
+    LaunchedEffect(resetCamTick) {
+        if (resetCamTick > 0) {
+            yaw = 30f; pitch = 28f; distance = autoDist
+        }
+    }
+    LaunchedEffect(zoomCommand) {
+        zoomCommand?.let { (_, factor) ->
+            distance = (distance * factor).coerceIn(600f, 6400f)
+        }
+    }
     LaunchedEffect(gp.resetCameraTick) {
         if (gp.resetCameraTick > 0) {
-            yaw = 32f; pitch = 26f; distance = 2100f
+            yaw = 30f; pitch = 28f; distance = autoDist
         }
     }
     LaunchedEffect(gp.isConnected) {
@@ -293,8 +390,8 @@ fun LevelViewport3D(
                 yaw += ox * 2.8f
                 pitch = (pitch + oy * 2.1f).coerceIn(-10f, 82f)
             }
-            if (s.rightTrigger > 0.05f) distance = (distance - s.rightTrigger * 48f).coerceAtLeast(650f)
-            if (s.leftTrigger > 0.05f) distance = (distance + s.leftTrigger * 48f).coerceAtMost(4800f)
+            if (s.rightTrigger > 0.05f) distance = (distance - s.rightTrigger * 58f).coerceAtLeast(600f)
+            if (s.leftTrigger > 0.05f) distance = (distance + s.leftTrigger * 58f).coerceAtMost(6400f)
             delay(16L)
         }
     }
@@ -302,11 +399,7 @@ fun LevelViewport3D(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF0A0F1A), StudioObsidian, Color(0xFF090B10))
-                )
-            )
+            .background(skyboxBrush(level.skyboxId))
             .border(1.dp, StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
     ) {
         Canvas(
@@ -330,8 +423,8 @@ fun LevelViewport3D(
                     }
                 }
         ) {
-            val cam = OrbitCam(yaw, pitch, distance, V3(0f, 120f, -320f), size.width, size.height)
-            if (showGrid) drawGroundGrid(cam, 1600f, 400f, showAxes)
+            val cam = OrbitCam(yaw, pitch, distance, autoTarget, size.width, size.height)
+            if (showGrid) drawGroundGrid(cam, 2100f, 300f, showAxes)
 
             val faces = mutableListOf<RenderFace>()
             level.platforms.forEach { p ->
@@ -339,19 +432,19 @@ fun LevelViewport3D(
                 val base = Color(p.colorArgb)
                 val stroke = when {
                     isSel -> StudioCyan
-                    p.smoothed -> StudioEmerald.copy(alpha = 0.72f)
+                    p.smoothed -> StudioEmerald.copy(alpha = 0.78f)
                     else -> Color.Black.copy(alpha = 0.38f)
                 }
-                boxFaces(V3(p.x, p.y - p.height * 0.5f, p.z), p.width, p.height, p.depth).forEach { verts ->
+                platformFaces(V3(p.x, p.y - p.height * 0.5f, p.z), p.width, p.height, p.depth, p.shape).forEach { verts ->
                     val proj = verts.mapNotNull { cam.project(it) }
                     if (proj.size == verts.size) {
                         val n = (verts[1] - verts[0]).cross(verts[2] - verts[0]).normalized()
                         faces += RenderFace(
                             pts = proj.map { Offset(it.x, it.y) },
                             depth = proj.map { it.z }.average().toFloat(),
-                            fill = shadeColor(base, n, 0.92f),
+                            fill = shadeColor(base, n, if (p.surface.name == "WATER") 0.78f else 0.94f),
                             stroke = stroke,
-                            strokeWidth = if (isSel) 2.2f else if (p.smoothed) 1.4f else 1f
+                            strokeWidth = if (isSel) 2.4f else if (p.smoothed) 1.5f else 1f
                         )
                     }
                 }
@@ -364,10 +457,24 @@ fun LevelViewport3D(
                 drawKeepSharpBox(cam, zone, dashEffect)
             }
 
+            // Draw Mario Builder 64 floating 3D placement cursor
+            if (cursorCenter != null) {
+                drawWireBox(
+                    cam = cam,
+                    minV = V3(cursorCenter.x - cursorSize.x * 0.5f, cursorCenter.y - cursorSize.y, cursorCenter.z - cursorSize.z * 0.5f),
+                    maxV = V3(cursorCenter.x + cursorSize.x * 0.5f, cursorCenter.y, cursorCenter.z + cursorSize.z * 0.5f),
+                    color = cursorColor,
+                    fillAlpha = 0.22f,
+                    strokeWidth = 2.8f,
+                    dashEffect = null
+                )
+            }
+
             // Draw Mario Spawn beacon
             cam.project(V3(level.marioSpawn.x, level.marioSpawn.y, level.marioSpawn.z))?.let { sp ->
-                drawCircle(StudioEmerald.copy(alpha = 0.28f), 20f, Offset(sp.x, sp.y))
+                drawCircle(StudioEmerald.copy(alpha = 0.30f), 20f, Offset(sp.x, sp.y))
                 drawCircle(StudioEmerald, 8f, Offset(sp.x, sp.y))
+                drawCircle(Color.White, 3.2f, Offset(sp.x, sp.y))
             }
 
             // Draw Objects and capture hit-test screen coordinates
@@ -377,44 +484,76 @@ fun LevelViewport3D(
                 val isSel = obj.id == selectedObjectId
                 val color = when {
                     obj.modelId.contains("STAR") -> StudioAmber
+                    obj.modelId.contains("RED_COIN") -> StudioRuby
+                    obj.modelId.contains("BLUE_COIN") -> Color(0xFF38BDF8)
                     obj.modelId.contains("COIN") -> Color(0xFFFACC15)
-                    obj.modelId.contains("GOOMBA") || obj.modelId.contains("BOBOMB") -> StudioRuby
+                    obj.modelId.contains("GOOMBA") || obj.modelId.contains("BOBOMB") || obj.modelId.contains("THWOMP") -> StudioRuby
                     obj.modelId.contains("BOX") -> StudioCyan
+                    obj.modelId.contains("1UP") -> StudioEmerald
                     else -> Color(0xFFA78BFA)
                 }
-                val r = if (isSel) 15f else 10f
+                val r = if (obj.modelId.contains("STAR")) 13f else if (isSel) 14f else 9.5f
                 if (isSel) {
-                    drawCircle(StudioCyan.copy(alpha = 0.28f), 25f, Offset(p.x, p.y))
-                    drawCircle(StudioCyan, 19f, Offset(p.x, p.y), style = Stroke(2.2f))
+                    drawCircle(StudioCyan.copy(alpha = 0.28f), 24f, Offset(p.x, p.y))
+                    drawCircle(StudioCyan, 18f, Offset(p.x, p.y), style = Stroke(2.2f))
                 }
-                drawCircle(color, r, Offset(p.x, p.y))
-                drawCircle(Color.White.copy(alpha = 0.65f), r * 0.35f, Offset(p.x - r * 0.28f, p.y - r * 0.28f))
+                if (obj.modelId.contains("STAR")) {
+                    // Golden diamond star badge
+                    val starPath = Path().apply {
+                        moveTo(p.x, p.y - r * 1.15f)
+                        lineTo(p.x + r * 0.9f, p.y)
+                        lineTo(p.x, p.y + r * 1.15f)
+                        lineTo(p.x - r * 0.9f, p.y)
+                        close()
+                    }
+                    drawPath(starPath, StudioAmber)
+                    drawPath(starPath, Color.White.copy(alpha = 0.85f), style = Stroke(1.4f))
+                } else {
+                    drawCircle(color, r, Offset(p.x, p.y))
+                    drawCircle(Color.White.copy(alpha = 0.65f), r * 0.35f, Offset(p.x - r * 0.28f, p.y - r * 0.28f))
+                }
                 newHits += obj.id to Offset(p.x, p.y)
             }
             if (newHits != hitPoints) hitPoints = newHits
         }
 
-        ViewportOverlayHud(
-            badge = "ORBIT ${yaw.toInt()}° / ${pitch.toInt()}°",
-            onZoomIn = { distance = (distance * 0.8f).coerceAtLeast(650f) },
-            onZoomOut = { distance = (distance * 1.25f).coerceAtMost(4800f) },
-            onReset = { yaw = 32f; pitch = 26f; distance = 2100f }
-        )
+        if (showOverlayHud) {
+            ViewportOverlayHud(
+                badge = "ORBIT ${yaw.toInt()}° / ${pitch.toInt()}°",
+                onZoomIn = { distance = (distance * 0.8f).coerceAtLeast(600f) },
+                onZoomOut = { distance = (distance * 1.25f).coerceAtMost(6400f) },
+                onReset = { yaw = 30f; pitch = 28f; distance = autoDist }
+            )
+        }
     }
 }
 
 private fun DrawScope.drawKeepSharpBox(cam: OrbitCam, zone: NoSmoothZone, dashEffect: PathEffect) {
-    val minX = minOf(zone.minX, zone.maxX)
-    val maxX = maxOf(zone.minX, zone.maxX)
-    val minY = minOf(zone.minY, zone.maxY)
-    val maxY = maxOf(zone.minY, zone.maxY)
-    val minZ = minOf(zone.minZ, zone.maxZ)
-    val maxZ = maxOf(zone.minZ, zone.maxZ)
+    drawWireBox(
+        cam = cam,
+        minV = V3(minOf(zone.minX, zone.maxX), minOf(zone.minY, zone.maxY), minOf(zone.minZ, zone.maxZ)),
+        maxV = V3(maxOf(zone.minX, zone.maxX), maxOf(zone.minY, zone.maxY), maxOf(zone.minZ, zone.maxZ)),
+        color = StudioAmber,
+        fillAlpha = 0.14f,
+        strokeWidth = 2.0f,
+        dashEffect = dashEffect
+    )
+}
+
+private fun DrawScope.drawWireBox(
+    cam: OrbitCam,
+    minV: V3,
+    maxV: V3,
+    color: Color,
+    fillAlpha: Float,
+    strokeWidth: Float,
+    dashEffect: PathEffect?
+) {
     val corners = arrayOf(
-        V3(minX, minY, minZ), V3(maxX, minY, minZ),
-        V3(maxX, maxY, minZ), V3(minX, maxY, minZ),
-        V3(minX, minY, maxZ), V3(maxX, minY, maxZ),
-        V3(maxX, maxY, maxZ), V3(minX, maxY, maxZ)
+        V3(minV.x, minV.y, minV.z), V3(maxV.x, minV.y, minV.z),
+        V3(maxV.x, maxV.y, minV.z), V3(minV.x, maxV.y, minV.z),
+        V3(minV.x, minV.y, maxV.z), V3(maxV.x, minV.y, maxV.z),
+        V3(maxV.x, maxV.y, maxV.z), V3(minV.x, maxV.y, maxV.z)
     )
     val proj = corners.map { cam.project(it) }
     val edges = arrayOf(
@@ -422,9 +561,8 @@ private fun DrawScope.drawKeepSharpBox(cam: OrbitCam, zone: NoSmoothZone, dashEf
         4 to 5, 5 to 6, 6 to 7, 7 to 4,
         0 to 4, 1 to 5, 2 to 6, 3 to 7
     )
-    // Faint translucent top cap to highlight protected range clearly
     val top = listOfNotNull(proj[3], proj[7], proj[6], proj[2])
-    if (top.size == 4) {
+    if (top.size == 4 && fillAlpha > 0f) {
         val capPath = Path().apply {
             moveTo(top[0].x, top[0].y)
             lineTo(top[1].x, top[1].y)
@@ -432,16 +570,16 @@ private fun DrawScope.drawKeepSharpBox(cam: OrbitCam, zone: NoSmoothZone, dashEf
             lineTo(top[3].x, top[3].y)
             close()
         }
-        drawPath(capPath, StudioAmber.copy(alpha = 0.14f))
+        drawPath(capPath, color.copy(alpha = fillAlpha))
     }
     edges.forEach { (a, b) ->
         val pa = proj[a]; val pb = proj[b]
         if (pa != null && pb != null) {
             drawLine(
-                color = StudioAmber.copy(alpha = 0.9f),
+                color = color.copy(alpha = 0.92f),
                 start = Offset(pa.x, pa.y),
                 end = Offset(pb.x, pb.y),
-                strokeWidth = 2.0f,
+                strokeWidth = strokeWidth,
                 pathEffect = dashEffect
             )
         }

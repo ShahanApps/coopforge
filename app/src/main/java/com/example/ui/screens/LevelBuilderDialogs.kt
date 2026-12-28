@@ -84,7 +84,8 @@ import com.example.ui.theme.StudioTextSecondary
 fun VanillaLevelsDialog(
     isHorizontal: Boolean = true,
     onDismiss: () -> Unit,
-    onImportPreset: (VanillaLevelPreset) -> Unit
+    onImportPreset: (VanillaLevelPreset) -> Unit,
+    onOpenCSourceImport: (() -> Unit)? = null
 ) {
     var selected by remember { mutableStateOf(VanillaLevelPresets.all.first()) }
     var activeCategory by remember { mutableStateOf<VanillaCategory?>(null) }
@@ -126,7 +127,13 @@ fun VanillaLevelsDialog(
                     Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan)
                     Column {
                         Text("All Vanilla SM64 Levels (${VanillaLevelPresets.all.size})", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary, maxLines = 1)
-                        Text("15 main courses · 4 castle · 6 Bowser · 3 cap · 4 secret/hub", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary, maxLines = 1)
+                        Text(
+                            "Stylized layout reconstructions — paste decomp C for exact ROM meshes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 if (isHorizontal) {
@@ -218,9 +225,18 @@ fun VanillaLevelsDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onOpenCSourceImport != null) {
+                        OutlinedButton(
+                            onClick = onOpenCSourceImport,
+                            modifier = Modifier.height(48.dp).testTag("vanilla_paste_c_button")
+                        ) {
+                            Text("Paste C", maxLines = 1)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
                     TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Button(
                         onClick = { onImportPreset(selected) },
                         colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),

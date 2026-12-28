@@ -693,7 +693,11 @@ fun CoopForgeApp(
             VanillaLevelsDialog(
                 isHorizontal = isHorizontal,
                 onDismiss = { viewModel.setShowVanillaDialog(false) },
-                onImportPreset = viewModel::importVanillaLevel
+                onImportPreset = viewModel::importVanillaLevel,
+                onOpenCSourceImport = {
+                    viewModel.setShowVanillaDialog(false)
+                    viewModel.setShowImportCDialog(true)
+                }
             )
         }
 

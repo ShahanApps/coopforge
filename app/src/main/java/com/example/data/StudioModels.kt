@@ -149,6 +149,16 @@ data class Vec3Data(
     val z: Float = 0f
 )
 
+enum class PlatformShape(val label: String) {
+    BOX("Block"),
+    RAMP_N("Slope N"),
+    RAMP_S("Slope S"),
+    RAMP_E("Slope E"),
+    RAMP_W("Slope W"),
+    CYLINDER("Pillar"),
+    PYRAMID("Peak")
+}
+
 data class TerrainPlatform(
     val id: String = newId(),
     val name: String = "Platform",
@@ -160,7 +170,8 @@ data class TerrainPlatform(
     val depth: Float = 600f,
     val surface: SurfaceType = SurfaceType.DEFAULT,
     val colorArgb: Long = SurfaceType.DEFAULT.defaultColor,
-    val smoothed: Boolean = false
+    val smoothed: Boolean = false,
+    val shape: PlatformShape = PlatformShape.BOX
 )
 
 data class NoSmoothZone(
@@ -522,6 +533,7 @@ object StudioJson {
                     put("surface", p.surface.name)
                     put("colorArgb", p.colorArgb)
                     put("smoothed", p.smoothed)
+                    put("shape", p.shape.name)
                 })
             }
         })
@@ -584,6 +596,8 @@ object StudioJson {
                 val p = arr.getJSONObject(i)
                 val surf = runCatching { SurfaceType.valueOf(p.optString("surface", "DEFAULT")) }
                     .getOrDefault(SurfaceType.DEFAULT)
+                val shp = runCatching { PlatformShape.valueOf(p.optString("shape", "BOX")) }
+                    .getOrDefault(PlatformShape.BOX)
                 platforms += TerrainPlatform(
                     id = p.optString("id", newId()),
                     name = p.optString("name", "Platform"),
@@ -595,7 +609,8 @@ object StudioJson {
                     depth = p.optDouble("depth", 500.0).toFloat(),
                     surface = surf,
                     colorArgb = p.optLong("colorArgb", surf.defaultColor),
-                    smoothed = p.optBoolean("smoothed", false)
+                    smoothed = p.optBoolean("smoothed", false),
+                    shape = shp
                 )
             }
         }
