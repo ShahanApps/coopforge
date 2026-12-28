@@ -31,7 +31,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Gamepad
@@ -90,6 +93,7 @@ import com.example.ui.screens.LevelEditorScreen
 import com.example.ui.screens.ModMakerScreen
 import com.example.ui.screens.NewProjectDialog
 import com.example.ui.screens.RomPorterScreen
+import com.example.ui.screens.ScriptGeneratorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarterGuideScreen
 import com.example.ui.screens.UpscaleLevelDialog
@@ -186,6 +190,11 @@ fun CoopForgeApp(
     val romPortError by viewModel.romPortError.collectAsStateWithLifecycle()
     val romBuiltProject by viewModel.romBuiltProject.collectAsStateWithLifecycle()
     val previewProject by viewModel.previewProject.collectAsStateWithLifecycle()
+    val scriptDraftConfig by viewModel.scriptDraftConfig.collectAsStateWithLifecycle()
+    val scriptDraftCode by viewModel.scriptDraftCode.collectAsStateWithLifecycle()
+    val scriptGeminiLoading by viewModel.scriptGeminiLoading.collectAsStateWithLifecycle()
+    val scriptGeminiError by viewModel.scriptGeminiError.collectAsStateWithLifecycle()
+    val scriptGeminiSummary by viewModel.scriptGeminiSummary.collectAsStateWithLifecycle()
     val gamepadState by LocalGamepadState.current.collectAsStateWithLifecycle()
 
     LaunchedEffect(gamepadController) {
@@ -415,8 +424,8 @@ fun CoopForgeApp(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)
                         )
                         .width(70.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Spacer(Modifier.weight(1f))
                     NavigationRailItem(
                         selected = destination == StudioDestination.HUB,
                         onClick = { viewModel.setDestination(StudioDestination.HUB) },
@@ -432,6 +441,14 @@ fun CoopForgeApp(
                         label = { Text("Mods", maxLines = 1) },
                         colors = railColors,
                         modifier = Modifier.testTag("nav_modmaker")
+                    )
+                    NavigationRailItem(
+                        selected = destination == StudioDestination.SCRIPT_GENERATOR,
+                        onClick = { viewModel.setDestination(StudioDestination.SCRIPT_GENERATOR) },
+                        icon = { Icon(Icons.Rounded.Code, contentDescription = "Script Generator") },
+                        label = { Text("Scripts", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_scripts")
                     )
                     NavigationRailItem(
                         selected = destination == StudioDestination.ROM_PORTER,
@@ -465,7 +482,6 @@ fun CoopForgeApp(
                         colors = railColors,
                         modifier = Modifier.testTag("nav_settings")
                     )
-                    Spacer(Modifier.weight(1f))
                 }
             }
 
@@ -631,6 +647,7 @@ fun CoopForgeApp(
                             onOpenSettings = { viewModel.setDestination(StudioDestination.SETTINGS) },
                             onOpenGemini = { viewModel.openGeminiForMode(null) },
                             onOpenModMaker = { viewModel.setDestination(StudioDestination.MOD_MAKER) },
+                            onOpenScriptGenerator = { viewModel.setDestination(StudioDestination.SCRIPT_GENERATOR) },
                             onOpenRomPorter = { viewModel.setDestination(StudioDestination.ROM_PORTER) }
                         )
                         StudioDestination.MOD_MAKER -> ModMakerScreen(
@@ -654,6 +671,24 @@ fun CoopForgeApp(
                             onExportBundle = { outer ->
                                 activeMod?.let { viewModel.exportModArtifacts(it, outer) }
                             }
+                        )
+                        StudioDestination.SCRIPT_GENERATOR -> ScriptGeneratorScreen(
+                            config = scriptDraftConfig,
+                            code = scriptDraftCode,
+                            geminiEnabled = settings.geminiEnabled,
+                            geminiLoading = scriptGeminiLoading,
+                            geminiError = scriptGeminiError,
+                            geminiSummary = scriptGeminiSummary,
+                            isHorizontal = isHorizontal,
+                            onUpdateConfig = viewModel::updateScriptConfig,
+                            onUpdateCode = viewModel::updateScriptCode,
+                            onBuildOffline = viewModel::generateOfflineLuaScript,
+                            onGenerateWithGemini = viewModel::generateStandaloneLuaWithGemini,
+                            onExportLua = viewModel::exportStandaloneLuaScript,
+                            onSendToModMaker = viewModel::sendGeneratedScriptToModMaker,
+                            onPreviewScript = viewModel::previewStandaloneScript,
+                            onOpenSettings = { viewModel.setDestination(StudioDestination.SETTINGS) },
+                            onCopiedNotice = { viewModel.showSnackbar("Copied Lua script to clipboard") }
                         )
                         StudioDestination.ROM_PORTER -> RomPorterScreen(
                             report = romPortReport,

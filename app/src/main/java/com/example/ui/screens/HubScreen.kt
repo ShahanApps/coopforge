@@ -105,6 +105,7 @@ fun HubScreen(
     onOpenSettings: () -> Unit,
     onOpenGemini: () -> Unit,
     onOpenModMaker: () -> Unit = {},
+    onOpenScriptGenerator: () -> Unit = {},
     onOpenRomPorter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -243,6 +244,17 @@ fun HubScreen(
                     ) {
                         Text(".z64 Port", maxLines = 1, color = StudioAmber)
                     }
+                }
+                OutlinedButton(
+                    onClick = onOpenScriptGenerator,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                    border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hub_script_gen_button")
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Lua Script Generator", maxLines = 1, color = StudioCyan)
                 }
             }
 
@@ -429,6 +441,18 @@ fun HubScreen(
                     ) {
                         Text(".z64 Port", maxLines = 1, color = StudioAmber)
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenScriptGenerator,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                    border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hub_script_gen_button")
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Lua Script Generator", maxLines = 1, color = StudioCyan)
                 }
             }
             item {

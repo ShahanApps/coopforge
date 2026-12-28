@@ -13,6 +13,8 @@ import com.example.ai.GeneratedMovesetPatch
 import com.example.ai.GeneratedTexturePatch
 import com.example.audio.VoiceSynthEngine
 import com.example.codec.AssetUpscaler
+import com.example.codec.LuaScriptConfig
+import com.example.codec.LuaScriptGenerator
 import com.example.codec.ModPackCodec
 import com.example.codec.ModTemplateKind
 import com.example.codec.RomPortOptions
@@ -52,6 +54,7 @@ import com.example.data.VoiceSlot
 import com.example.data.WarpNode
 import com.example.data.buildMovesetLua
 import com.example.data.newId
+import com.example.data.sanitizeSymbolName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +73,7 @@ private const val TAG = "StudioViewModel"
 enum class StudioDestination {
     HUB,
     MOD_MAKER,
+    SCRIPT_GENERATOR,
     ROM_PORTER,
     EDITOR,
     COOP_PREVIEW,
@@ -215,6 +219,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val previewProject: StateFlow<StudioProject?> = _previewProject.asStateFlow()
     private var previewReturnDest: StudioDestination = StudioDestination.MOD_MAKER
 
+    // Standalone Script Generator state
+    private val _scriptDraftConfig = MutableStateFlow(LuaScriptConfig())
+    val scriptDraftConfig: StateFlow<LuaScriptConfig> = _scriptDraftConfig.asStateFlow()
+
+    private val _scriptDraftCode = MutableStateFlow(LuaScriptGenerator.generate(LuaScriptConfig()))
+    val scriptDraftCode: StateFlow<String> = _scriptDraftCode.asStateFlow()
+
+    private val _scriptGeminiLoading = MutableStateFlow(false)
+    val scriptGeminiLoading: StateFlow<Boolean> = _scriptGeminiLoading.asStateFlow()
+
+    private val _scriptGeminiError = MutableStateFlow<String?>(null)
+    val scriptGeminiError: StateFlow<String?> = _scriptGeminiError.asStateFlow()
+
+    private val _scriptGeminiSummary = MutableStateFlow<String?>(null)
+    val scriptGeminiSummary: StateFlow<String?> = _scriptGeminiSummary.asStateFlow()
+
     private val undoStack = ArrayDeque<StudioProject>()
     private val redoStack = ArrayDeque<StudioProject>()
     private var playbackJob: Job? = null
@@ -244,6 +264,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _showGeminiSheet.value = true
     }
     fun clearSnackbar() { _snackbarMessage.value = null }
+    fun showSnackbar(message: String) { _snackbarMessage.value = message }
     fun clearPendingExport() { _pendingExport.value = null }
     fun selectObject(id: String?) { _selectedObjectId.value = id }
     fun selectPlatform(id: String?) { _selectedPlatformId.value = id }
@@ -947,6 +968,135 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _destination.value = previewReturnDest
     }
 
+    // ---------- Standalone Script Generator ----------
+    fun updateScriptConfig(config: LuaScriptConfig) {
+        _scriptDraftConfig.value = config
+    }
+
+    fun updateScriptCode(code: String) {
+        _scriptDraftCode.value = code
+    }
+
+    fun generateOfflineLuaScript(config: LuaScriptConfig) {
+        _scriptDraftConfig.value = config
+        _scriptDraftCode.value = LuaScriptGenerator.generate(config)
+        _scriptGeminiError.value = null
+        _scriptGeminiSummary.value = null
+    }
+
+    fun generateStandaloneLuaWithGemini(config: LuaScriptConfig) {
+        if (!settings.value.geminiEnabled || config.description.isBlank()) return
+        val sym = sanitizeSymbolName(config.scriptName, "custom_script")
+        val hooksHint = config.selectedHooks.joinToString(", ").ifBlank { "HOOK_ON_MODS_LOADED" }
+        val prompt = buildString {
+            append(config.description.trim())
+            append("\nPreset: ${config.preset.label}. Script name: ${config.scriptName}.")
+            if (config.chatCommand.isNotBlank()) append(" Chat command: /${config.chatCommand}.")
+            append(" Trigger button: ${config.triggerButton}.")
+            append(" Hooks to include: $hooksHint.")
+            append(" Sync across players: ${config.syncAcrossPlayers}.")
+        }
+        viewModelScope.launch {
+            _scriptGeminiLoading.value = true
+            _scriptGeminiError.value = null
+            _scriptGeminiSummary.value = null
+            try {
+                val patch = geminiRepo.generateLuaScript(prompt, sym, listOf(config.fileName))
+                val resolvedName = LuaScriptGenerator.normalizeFileName(patch.fileName, sym)
+                _scriptDraftConfig.value = config.copy(fileName = resolvedName)
+                _scriptDraftCode.value = patch.luaCode
+                _scriptGeminiSummary.value = patch.summary
+            } catch (e: TimeoutCancellationException) {
+                _scriptGeminiError.value = "Gemini Lua generation timed out. Try again or use Build Template."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Standalone Gemini Lua gen failed", e)
+                _scriptGeminiError.value = e.localizedMessage ?: "Gemini Lua generation failed."
+            } finally {
+                _scriptGeminiLoading.value = false
+            }
+        }
+    }
+
+    fun exportStandaloneLuaScript(fileName: String, code: String) {
+        val safeName = LuaScriptGenerator.normalizeFileName(fileName, "custom_script")
+        val bytes = code.toByteArray(Charsets.UTF_8)
+        exportQueue.clear()
+        _pendingExport.value = PendingExport(safeName, "text/plain", bytes)
+    }
+
+    fun sendGeneratedScriptToModMaker(
+        fileName: String,
+        code: String,
+        scriptName: String,
+        description: String
+    ) {
+        val safePath = ModPackCodec.sanitizeRelativePath(
+            LuaScriptGenerator.normalizeFileName(fileName, sanitizeSymbolName(scriptName, "custom_script"))
+        ) ?: "custom_script.lua"
+        val newFile = ModFile(
+            path = safePath,
+            kind = ModFileKind.LUA,
+            content = code,
+            byteSize = code.toByteArray(Charsets.UTF_8).size.toLong()
+        )
+        val existing = _activeMod.value
+        val updated = if (existing != null) {
+            val pack = existing.modPack ?: ModPackDocument(displayName = existing.name)
+            val replaced = pack.files.filterNot { it.path.equals(safePath, ignoreCase = true) } + newFile
+            existing.copy(modPack = pack.copy(files = replaced), updatedAt = System.currentTimeMillis())
+        } else {
+            val base = ModPackCodec.buildModTemplate(scriptName.ifBlank { "Custom Script Mod" }, ModTemplateKind.BLANK_MOD)
+            val basePack = base.modPack ?: ModPackDocument(displayName = base.name, description = description)
+            base.copy(
+                modPack = basePack.copy(
+                    description = description.ifBlank { basePack.description },
+                    files = basePack.files.filterNot { it.path.equals(safePath, ignoreCase = true) } + newFile
+                ),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        _activeMod.value = updated
+        _activeProject.value = updated
+        _destination.value = StudioDestination.MOD_MAKER
+        viewModelScope.launch {
+            repository.save(updated)
+            _snackbarMessage.value = "Sent '$safePath' to Mod Maker"
+        }
+    }
+
+    fun previewStandaloneScript(scriptName: String, fileName: String, code: String) {
+        val cleanName = scriptName.trim().ifBlank { "Script Preview" }
+        val sym = sanitizeSymbolName(cleanName, "script_preview")
+        val safePath = LuaScriptGenerator.normalizeFileName(fileName, sym)
+        val arena = StudioTemplates.buildProject(
+            name = "$cleanName Sandbox",
+            symbolInput = "${sym}_sandbox",
+            template = StarterTemplate.FLOATING_ARENA
+        ).level
+        val tempProject = StudioProject(
+            name = cleanName,
+            symbolName = sym,
+            type = ProjectType.MOD_PACK,
+            notes = "Live preview of $safePath",
+            level = arena,
+            modPack = ModPackDocument(
+                displayName = cleanName,
+                description = "Standalone script preview",
+                files = listOf(
+                    ModFile(
+                        path = safePath,
+                        kind = ModFileKind.LUA,
+                        content = code,
+                        byteSize = code.toByteArray(Charsets.UTF_8).size.toLong()
+                    )
+                )
+            )
+        )
+        openPreviewForProject(tempProject, StudioDestination.SCRIPT_GENERATOR)
+    }
+
     // ---------- Optional Gemini Actions ----------
     fun askGeminiChat(prompt: String) {
         if (!settings.value.geminiEnabled || prompt.isBlank()) return
@@ -1108,13 +1258,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun generateLuaScriptWithGemini(prompt: String) {
-        val mod = _activeMod.value ?: return
         if (!settings.value.geminiEnabled || prompt.isBlank()) return
-        val existing = mod.modPack?.files?.map { it.path }.orEmpty()
+        val mod = _activeMod.value
+        val sym = mod?.symbolName ?: sanitizeSymbolName(_scriptDraftConfig.value.scriptName, "custom_script")
+        val existing = mod?.modPack?.files?.map { it.path }.orEmpty()
         viewModelScope.launch {
             _geminiState.value = GeminiUiState.Loading
             try {
-                val patch = geminiRepo.generateLuaScript(prompt, mod.symbolName, existing)
+                val patch = geminiRepo.generateLuaScript(prompt, sym, existing)
                 _geminiState.value = GeminiUiState.LuaScriptReady(patch)
             } catch (e: TimeoutCancellationException) {
                 _geminiState.value = GeminiUiState.Error("Lua script generation timed out.")
@@ -1128,19 +1279,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyLuaScriptPatch(patch: GeneratedLuaScriptPatch) {
-        val mod = _activeMod.value ?: return
-        val pack = mod.modPack ?: ModPackDocument(displayName = mod.name)
         val safePath = ModPackCodec.sanitizeRelativePath(patch.fileName) ?: "generated_script.lua"
-        val newFile = ModFile(
-            path = safePath,
-            kind = ModFileKind.LUA,
-            content = patch.luaCode,
-            byteSize = patch.luaCode.toByteArray().size.toLong()
-        )
-        updateModPack(pack.copy(files = pack.files + newFile))
+        val mod = _activeMod.value
+        if (mod != null && _destination.value == StudioDestination.MOD_MAKER) {
+            val pack = mod.modPack ?: ModPackDocument(displayName = mod.name)
+            val newFile = ModFile(
+                path = safePath,
+                kind = ModFileKind.LUA,
+                content = patch.luaCode,
+                byteSize = patch.luaCode.toByteArray().size.toLong()
+            )
+            updateModPack(pack.copy(files = pack.files + newFile))
+            _snackbarMessage.value = "Added Lua script '$safePath'"
+        } else {
+            _scriptDraftConfig.value = _scriptDraftConfig.value.copy(fileName = safePath)
+            _scriptDraftCode.value = patch.luaCode
+            _scriptGeminiSummary.value = patch.summary
+            _scriptGeminiError.value = null
+            _destination.value = StudioDestination.SCRIPT_GENERATOR
+            _snackbarMessage.value = "Opened '$safePath' in Script Generator"
+        }
         _showGeminiSheet.value = false
         _geminiState.value = GeminiUiState.Idle
         _preferredGeminiMode.value = null
-        _snackbarMessage.value = "Added Lua script '$safePath'"
     }
 }

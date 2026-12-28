@@ -669,6 +669,9 @@ fun GeminiAssistantDialog(
                 add("Texture DSL")
                 add("Moveset Lua")
             }
+            if (!contains("Lua Script")) {
+                add("Lua Script")
+            }
             add("Mod Q&A")
         }
     }
@@ -783,7 +786,15 @@ fun GeminiAssistantDialog(
                     onClick = { onApplyLuaScript(state.patch) },
                     colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Add Script to Mod") }
+                ) {
+                    Text(
+                        if (activeProject?.type == ProjectType.MOD_PACK || activeProject?.type == ProjectType.ROM_PORT) {
+                            "Add Script to Mod"
+                        } else {
+                            "Open in Script Generator"
+                        }
+                    )
+                }
             }
             is GeminiUiState.Error -> Row(
                 modifier = Modifier
