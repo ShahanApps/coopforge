@@ -66,6 +66,12 @@ data class GeneratedMovesetPatch(
     val luaCode: String
 )
 
+data class GeneratedLuaScriptPatch(
+    val fileName: String,
+    val summary: String,
+    val luaCode: String
+)
+
 class GeminiModdingRepository {
     private val systemText = content {
         text(
@@ -194,8 +200,19 @@ class GeminiModdingRepository {
     private val primaryTexture by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, texturePatchSchema) }
     private val fallbackTexture by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, texturePatchSchema) }
 
+    private val luaScriptPatchSchema = Schema.obj(
+        properties = mapOf(
+            "fileName" to Schema.string(description = "Relative Lua file name ending in .lua, e.g. custom_hud.lua"),
+            "summary" to Schema.string(description = "One-line summary of what this script does"),
+            "luaCode" to Schema.string(description = "Complete sm64coopdx Lua script with balanced end keywords")
+        )
+    )
+
     private val primaryMoveset by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, movesetPatchSchema) }
     private val fallbackMoveset by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, movesetPatchSchema) }
+
+    private val primaryLuaScript by lazy { jsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, luaScriptPatchSchema) }
+    private val fallbackLuaScript by lazy { jsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, luaScriptPatchSchema) }
 
     private fun isTransient(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -385,6 +402,26 @@ class GeminiModdingRepository {
             upwardVel = o.optDouble("upwardVel", 16.0).toFloat().coerceIn(-100f, 100f),
             soundRef = o.optString("soundRef", "CHAR_SOUND_HOOHOO"),
             luaCode = o.optString("luaCode", "")
+        )
+    }
+
+    suspend fun generateLuaScript(description: String, modSym: String, existingFiles: List<String>): GeneratedLuaScriptPatch {
+        val fileHint = if (existingFiles.isEmpty()) "none" else existingFiles.take(8).joinToString(", ")
+        val rawJson = runWithFallback(primaryLuaScript, fallbackLuaScript) { model ->
+            val prompt = "Create a beginner-friendly sm64coopdx Lua script for mod '$modSym' matching: \"$description\". " +
+                "Existing mod files: [$fileHint]. Use valid sm64coopdx APIs (hook_event, hook_chat_command, djui_chat_message_create, " +
+                "djui_hud_print_text, allocate_mario_action). Ensure every function/if/for has a matching 'end'."
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
+            sb.toString()
+        }
+        val o = JSONObject(rawJson)
+        val rawName = o.optString("fileName", "custom_script.lua").trim().replace('\\', '/').substringAfterLast('/')
+        val cleanName = if (rawName.endsWith(".lua")) rawName else "${rawName.substringBeforeLast('.')}.lua"
+        return GeneratedLuaScriptPatch(
+            fileName = cleanName.ifBlank { "custom_script.lua" },
+            summary = o.optString("summary", "Generated sm64coopdx Lua script"),
+            luaCode = o.optString("luaCode", "-- Generated script\nhook_event(HOOK_ON_MODS_LOADED, function()\n    djui_chat_message_create(\"Loaded!\")\nend)\n")
         )
     }
 }

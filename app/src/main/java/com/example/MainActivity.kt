@@ -33,8 +33,10 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,12 +81,15 @@ import com.example.ui.StudioDestination
 import com.example.ui.StudioViewModel
 import com.example.ui.screens.ActorEditorScreen
 import com.example.ui.screens.ApkGuideDialog
+import com.example.ui.screens.CoopDxPreviewScreen
 import com.example.ui.screens.ExportDialog
 import com.example.ui.screens.GeminiAssistantDialog
 import com.example.ui.screens.HubScreen
 import com.example.ui.screens.ImportCSourceDialog
 import com.example.ui.screens.LevelEditorScreen
+import com.example.ui.screens.ModMakerScreen
 import com.example.ui.screens.NewProjectDialog
+import com.example.ui.screens.RomPorterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarterGuideScreen
 import com.example.ui.screens.UpscaleLevelDialog
@@ -174,12 +179,22 @@ fun CoopForgeApp(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
     val pendingVoiceSlot by viewModel.pendingVoiceImportSlot.collectAsStateWithLifecycle()
+    val activeMod by viewModel.activeMod.collectAsStateWithLifecycle()
+    val romPortReport by viewModel.romPortReport.collectAsStateWithLifecycle()
+    val romPortOptions by viewModel.romPortOptions.collectAsStateWithLifecycle()
+    val romPortScanning by viewModel.romPortScanning.collectAsStateWithLifecycle()
+    val romPortError by viewModel.romPortError.collectAsStateWithLifecycle()
+    val romBuiltProject by viewModel.romBuiltProject.collectAsStateWithLifecycle()
+    val previewProject by viewModel.previewProject.collectAsStateWithLifecycle()
     val gamepadState by LocalGamepadState.current.collectAsStateWithLifecycle()
 
     LaunchedEffect(gamepadController) {
         gamepadController?.actions?.collect { action ->
             val curProj = viewModel.activeProject.value
             val curDest = viewModel.destination.value
+            if (curDest == StudioDestination.COOP_PREVIEW) {
+                return@collect
+            }
             val anyDialogOpen = viewModel.showNewDialog.value ||
                 viewModel.showImportCDialog.value ||
                 viewModel.showVanillaDialog.value ||
@@ -319,6 +334,31 @@ fun CoopForgeApp(
         }
     }
 
+    // SAF Mod ZIP Import launcher
+    val modZipImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri) ?: "imported_mod.zip"
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) viewModel.importModZipBytes(fileName, bytes)
+        }
+    }
+
+    // SAF Mod Folder Import launcher (zero-permission Document Tree)
+    val modFolderImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) viewModel.importModFolderUri(uri)
+    }
+
+    // SAF .z64 / .v64 / .n64 ROM Picker launcher
+    val romPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri) ?: "romhack.z64"
+            val sizeBytes = resolveFileSize(context, uri)
+            viewModel.inspectRomUri(uri, fileName, sizeBytes)
+        }
+    }
+
     LaunchedEffect(pendingExport) {
         pendingExport?.let { exportLauncher.launch(it.fileName) }
     }
@@ -329,7 +369,9 @@ fun CoopForgeApp(
         }
     }
 
-    if (destination != StudioDestination.HUB) {
+    if (destination == StudioDestination.COOP_PREVIEW) {
+        BackHandler { viewModel.exitPreview() }
+    } else if (destination != StudioDestination.HUB) {
         BackHandler { viewModel.setDestination(StudioDestination.HUB) }
     }
 
@@ -363,7 +405,8 @@ fun CoopForgeApp(
         }
 
         Row(modifier = Modifier.fillMaxSize()) {
-            if (isHorizontal) {
+            val showChrome = destination != StudioDestination.COOP_PREVIEW
+            if (isHorizontal && showChrome) {
                 NavigationRail(
                     containerColor = StudioSlate,
                     contentColor = StudioCyan,
@@ -371,7 +414,7 @@ fun CoopForgeApp(
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)
                         )
-                        .width(68.dp)
+                        .width(70.dp)
                 ) {
                     Spacer(Modifier.weight(1f))
                     NavigationRailItem(
@@ -381,6 +424,22 @@ fun CoopForgeApp(
                         label = { Text("Projects", maxLines = 1) },
                         colors = railColors,
                         modifier = Modifier.testTag("nav_hub")
+                    )
+                    NavigationRailItem(
+                        selected = destination == StudioDestination.MOD_MAKER,
+                        onClick = { viewModel.setDestination(StudioDestination.MOD_MAKER) },
+                        icon = { Icon(Icons.Rounded.Extension, contentDescription = "Mod Maker") },
+                        label = { Text("Mods", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_modmaker")
+                    )
+                    NavigationRailItem(
+                        selected = destination == StudioDestination.ROM_PORTER,
+                        onClick = { viewModel.setDestination(StudioDestination.ROM_PORTER) },
+                        icon = { Icon(Icons.Rounded.Memory, contentDescription = ".z64 Port") },
+                        label = { Text("Port", maxLines = 1) },
+                        colors = railColors,
+                        modifier = Modifier.testTag("nav_romporter")
                     )
                     NavigationRailItem(
                         selected = destination == StudioDestination.EDITOR,
@@ -502,7 +561,7 @@ fun CoopForgeApp(
                     }
                 },
                 bottomBar = {
-                    if (!isHorizontal) {
+                    if (!isHorizontal && showChrome) {
                         NavigationBar(
                             containerColor = StudioSlate,
                             contentColor = StudioCyan,
@@ -512,31 +571,39 @@ fun CoopForgeApp(
                                 selected = destination == StudioDestination.HUB,
                                 onClick = { viewModel.setDestination(StudioDestination.HUB) },
                                 icon = { Icon(Icons.Rounded.Home, contentDescription = "Projects") },
-                                label = { Text("Projects") },
+                                label = { Text("Hub") },
                                 colors = barColors,
                                 modifier = Modifier.testTag("nav_hub")
+                            )
+                            NavigationBarItem(
+                                selected = destination == StudioDestination.MOD_MAKER,
+                                onClick = { viewModel.setDestination(StudioDestination.MOD_MAKER) },
+                                icon = { Icon(Icons.Rounded.Extension, contentDescription = "Mod Maker") },
+                                label = { Text("Mods") },
+                                colors = barColors,
+                                modifier = Modifier.testTag("nav_modmaker")
+                            )
+                            NavigationBarItem(
+                                selected = destination == StudioDestination.ROM_PORTER,
+                                onClick = { viewModel.setDestination(StudioDestination.ROM_PORTER) },
+                                icon = { Icon(Icons.Rounded.Memory, contentDescription = ".z64 Port") },
+                                label = { Text("Port") },
+                                colors = barColors,
+                                modifier = Modifier.testTag("nav_romporter")
                             )
                             NavigationBarItem(
                                 selected = destination == StudioDestination.EDITOR,
                                 onClick = onEditorTabClick,
                                 icon = { Icon(Icons.Rounded.ViewInAr, contentDescription = "Studio Editor") },
-                                label = { Text("Editor") },
+                                label = { Text("Edit") },
                                 colors = barColors,
                                 modifier = Modifier.testTag("nav_editor")
-                            )
-                            NavigationBarItem(
-                                selected = destination == StudioDestination.GUIDE,
-                                onClick = { viewModel.setDestination(StudioDestination.GUIDE) },
-                                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = "Starter Guide") },
-                                label = { Text("Guide") },
-                                colors = barColors,
-                                modifier = Modifier.testTag("nav_guide")
                             )
                             NavigationBarItem(
                                 selected = destination == StudioDestination.SETTINGS,
                                 onClick = { viewModel.setDestination(StudioDestination.SETTINGS) },
                                 icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                                label = { Text("Settings") },
+                                label = { Text("Set") },
                                 colors = barColors,
                                 modifier = Modifier.testTag("nav_settings")
                             )
@@ -562,8 +629,64 @@ fun CoopForgeApp(
                             onDeleteProject = viewModel::deleteProject,
                             onOpenApkGuide = { viewModel.setShowApkGuide(true) },
                             onOpenSettings = { viewModel.setDestination(StudioDestination.SETTINGS) },
-                            onOpenGemini = { viewModel.openGeminiForMode(null) }
+                            onOpenGemini = { viewModel.openGeminiForMode(null) },
+                            onOpenModMaker = { viewModel.setDestination(StudioDestination.MOD_MAKER) },
+                            onOpenRomPorter = { viewModel.setDestination(StudioDestination.ROM_PORTER) }
                         )
+                        StudioDestination.MOD_MAKER -> ModMakerScreen(
+                            activeMod = activeMod,
+                            savedMods = projects.filter { it.type == ProjectType.MOD_PACK || it.type == ProjectType.ROM_PORT },
+                            geminiEnabled = settings.geminiEnabled,
+                            isHorizontal = isHorizontal,
+                            onCreateFromTemplate = viewModel::createModFromTemplate,
+                            onSelectMod = viewModel::selectModProject,
+                            onImportZip = { modZipImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                            onImportFolder = { modFolderImportLauncher.launch(null) },
+                            onUpdateModPack = viewModel::updateModPack,
+                            onAttachStarterLevel = viewModel::attachStarterLevelToActiveMod,
+                            onAttachStarterActor = viewModel::attachStarterActorToActiveMod,
+                            onOpenLevelEditor = viewModel::openActiveModLevelInEditor,
+                            onOpenActorEditor = viewModel::openActiveModActorInEditor,
+                            onOpenPreview = {
+                                activeMod?.let { viewModel.openPreviewForProject(it, StudioDestination.MOD_MAKER) }
+                            },
+                            onAskGeminiScript = { viewModel.openGeminiForMode("Lua Script") },
+                            onExportBundle = { outer ->
+                                activeMod?.let { viewModel.exportModArtifacts(it, outer) }
+                            }
+                        )
+                        StudioDestination.ROM_PORTER -> RomPorterScreen(
+                            report = romPortReport,
+                            builtProject = romBuiltProject,
+                            options = romPortOptions,
+                            isScanning = romPortScanning,
+                            errorMessage = romPortError,
+                            isHorizontal = isHorizontal,
+                            onPickRom = { romPickerLauncher.launch(arrayOf("*/*")) },
+                            onUpdateOptions = viewModel::updateRomPortOptions,
+                            onBuildPortProject = viewModel::buildRomPortProject,
+                            onOpenPreview = {
+                                romBuiltProject?.let { viewModel.openPreviewForProject(it, StudioDestination.ROM_PORTER) }
+                            },
+                            onOpenInModMaker = viewModel::openRomPortInModMaker,
+                            onExportZip = { outer ->
+                                romBuiltProject?.let { viewModel.exportModArtifacts(it, outer) }
+                            }
+                        )
+                        StudioDestination.COOP_PREVIEW -> {
+                            val target = previewProject ?: activeMod ?: activeProject
+                            if (target != null) {
+                                CoopDxPreviewScreen(
+                                    project = target,
+                                    controls = settings.coopDxControls,
+                                    isHorizontal = isHorizontal,
+                                    gamepadController = gamepadController,
+                                    onExit = viewModel::exitPreview
+                                )
+                            } else {
+                                viewModel.exitPreview()
+                            }
+                        }
                         StudioDestination.EDITOR -> {
                             val proj = activeProject
                             if (proj == null) {
@@ -660,12 +783,20 @@ fun CoopForgeApp(
                         StudioDestination.SETTINGS -> SettingsScreen(
                             settings = settings,
                             isHorizontal = isHorizontal,
+                            gamepadController = gamepadController,
                             onSetGeminiEnabled = viewModel::setGeminiEnabled,
                             onSetBigEndian = viewModel::setDefaultBigEndian,
                             onSetDynosZip = viewModel::setDefaultDynosZip,
                             onSetCompactHdPack = viewModel::setCompactHdPack,
                             onSetShowGrid = viewModel::setShowGrid,
                             onSetShowAxes = viewModel::setShowAxes,
+                            onSetTouchPadEnabled = viewModel::setTouchPadEnabled,
+                            onSetTouchPadScale = viewModel::setTouchPadScale,
+                            onSetTouchPadOpacity = viewModel::setTouchPadOpacity,
+                            onSetInvertCameraY = viewModel::setInvertCameraY,
+                            onSetCameraSensitivity = viewModel::setCameraSensitivity,
+                            onSetCoopDxBinding = viewModel::setCoopDxBinding,
+                            onResetCoopDxControls = viewModel::resetCoopDxControls,
                             onOpenApkGuide = { viewModel.setShowApkGuide(true) }
                         )
                     }
@@ -747,10 +878,12 @@ fun CoopForgeApp(
                 onGenerateAnim = viewModel::generateAnimWithGemini,
                 onGenerateTexture = viewModel::generateTextureWithGemini,
                 onGenerateMoveset = viewModel::generateMovesetWithGemini,
+                onGenerateLuaScript = viewModel::generateLuaScriptWithGemini,
                 onApplyLevel = viewModel::applyLevelPatch,
                 onApplyAnim = viewModel::applyAnimPatch,
                 onApplyTexture = viewModel::applyTexturePatch,
-                onApplyMoveset = viewModel::applyMovesetPatch
+                onApplyMoveset = viewModel::applyMovesetPatch,
+                onApplyLuaScript = viewModel::applyLuaScriptPatch
             )
         }
     }
@@ -762,4 +895,12 @@ private fun resolveDisplayName(context: android.content.Context, uri: Uri): Stri
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }.getOrNull()
+}
+
+private fun resolveFileSize(context: android.content.Context, uri: Uri): Long {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
 }

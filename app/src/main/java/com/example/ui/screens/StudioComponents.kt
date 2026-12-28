@@ -39,6 +39,8 @@ fun ProjectType.accentColor(): Color = when (this) {
     ProjectType.ANIMATION -> StudioAmber
     ProjectType.VOICE_PACK -> StudioViolet
     ProjectType.CHAR_SELECT -> StudioRuby
+    ProjectType.MOD_PACK -> StudioCyan
+    ProjectType.ROM_PORT -> StudioAmber
 }
 
 fun ProjectType.containerColor(): Color = when (this) {
@@ -47,6 +49,8 @@ fun ProjectType.containerColor(): Color = when (this) {
     ProjectType.ANIMATION -> StudioAmberContainer
     ProjectType.VOICE_PACK -> StudioVioletContainer
     ProjectType.CHAR_SELECT -> StudioRubyContainer
+    ProjectType.MOD_PACK -> StudioCyanContainer
+    ProjectType.ROM_PORT -> StudioAmberContainer
 }
 
 @Composable

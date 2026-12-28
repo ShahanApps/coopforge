@@ -8,25 +8,35 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiModdingRepository
 import com.example.ai.GeneratedAnimPatch
 import com.example.ai.GeneratedLevelPatch
+import com.example.ai.GeneratedLuaScriptPatch
 import com.example.ai.GeneratedMovesetPatch
 import com.example.ai.GeneratedTexturePatch
 import com.example.audio.VoiceSynthEngine
 import com.example.codec.AssetUpscaler
+import com.example.codec.ModPackCodec
+import com.example.codec.ModTemplateKind
+import com.example.codec.RomPortOptions
 import com.example.codec.Sm64Codecs
 import com.example.codec.Sm64Importer
 import com.example.codec.TextureScriptEngine
+import com.example.codec.Z64RomPorter
 import com.example.data.ActorDocument
 import com.example.data.AnimationClip
 import com.example.data.CharSelectConfig
+import com.example.data.CoopDxBindableAction
 import com.example.data.GeoNode
 import com.example.data.Keyframe
 import com.example.data.LevelDocument
 import com.example.data.LevelObject
+import com.example.data.ModFile
+import com.example.data.ModFileKind
+import com.example.data.ModPackDocument
 import com.example.data.MotionPreset
 import com.example.data.MovesetAction
 import com.example.data.NoSmoothZone
 import com.example.data.ProjectRepository
 import com.example.data.ProjectType
+import com.example.data.RomPortReport
 import com.example.data.StarterTemplate
 import com.example.data.StudioDatabase
 import com.example.data.StudioPreferences
@@ -59,7 +69,10 @@ private const val TAG = "StudioViewModel"
 
 enum class StudioDestination {
     HUB,
+    MOD_MAKER,
+    ROM_PORTER,
     EDITOR,
+    COOP_PREVIEW,
     GUIDE,
     SETTINGS
 }
@@ -82,6 +95,7 @@ sealed interface GeminiUiState {
     data class AnimReady(val patch: GeneratedAnimPatch) : GeminiUiState
     data class TextureReady(val patch: GeneratedTexturePatch) : GeminiUiState
     data class MovesetReady(val patch: GeneratedMovesetPatch) : GeminiUiState
+    data class LuaScriptReady(val patch: GeneratedLuaScriptPatch) : GeminiUiState
     data class Error(val message: String) : GeminiUiState
 }
 
@@ -173,8 +187,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingExport = MutableStateFlow<PendingExport?>(null)
     val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
 
+    private val exportQueue = ArrayDeque<PendingExport>()
+
     private val _pendingVoiceImportSlot = MutableStateFlow<String?>(null)
     val pendingVoiceImportSlot: StateFlow<String?> = _pendingVoiceImportSlot.asStateFlow()
+
+    // Mod Maker / ROM Porter / CoopDX Preview state
+    private val _activeMod = MutableStateFlow<StudioProject?>(null)
+    val activeMod: StateFlow<StudioProject?> = _activeMod.asStateFlow()
+
+    private val _romPortReport = MutableStateFlow<RomPortReport?>(null)
+    val romPortReport: StateFlow<RomPortReport?> = _romPortReport.asStateFlow()
+
+    private val _romPortOptions = MutableStateFlow(RomPortOptions())
+    val romPortOptions: StateFlow<RomPortOptions> = _romPortOptions.asStateFlow()
+
+    private val _romPortScanning = MutableStateFlow(false)
+    val romPortScanning: StateFlow<Boolean> = _romPortScanning.asStateFlow()
+
+    private val _romPortError = MutableStateFlow<String?>(null)
+    val romPortError: StateFlow<String?> = _romPortError.asStateFlow()
+
+    private val _romBuiltProject = MutableStateFlow<StudioProject?>(null)
+    val romBuiltProject: StateFlow<StudioProject?> = _romBuiltProject.asStateFlow()
+
+    private val _previewProject = MutableStateFlow<StudioProject?>(null)
+    val previewProject: StateFlow<StudioProject?> = _previewProject.asStateFlow()
+    private var previewReturnDest: StudioDestination = StudioDestination.MOD_MAKER
 
     private val undoStack = ArrayDeque<StudioProject>()
     private val redoStack = ArrayDeque<StudioProject>()
@@ -230,6 +269,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         redoStack.clear()
         stopPlayback()
         _activeProject.value = project
+        if (project.type == ProjectType.MOD_PACK || project.type == ProjectType.ROM_PORT) {
+            _activeMod.value = project
+            _destination.value = StudioDestination.MOD_MAKER
+            return
+        }
         _selectedObjectId.value = project.level?.objects?.firstOrNull()?.id
         _selectedPlatformId.value = project.level?.platforms?.firstOrNull()?.id
         _selectedNodeId.value = project.actor?.geoNodes?.firstOrNull { it.meshShape.name != "NONE" }?.id
@@ -586,7 +630,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     ExportFormat.LEVEL_BINARY -> Sm64Codecs.encodeLevelBinary(project, bigEndian, compactHd)
                     ExportFormat.ACTOR_BINARY -> Sm64Codecs.encodeActorBinary(project, bigEndian, compactHd)
                     ExportFormat.DYNOS_BIN_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices, compactHd)
-                    ExportFormat.C_SOURCE_ZIP -> Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices, compactHd)
+                    ExportFormat.C_SOURCE_ZIP -> {
+                        if (project.type == ProjectType.MOD_PACK || project.type == ProjectType.ROM_PORT) {
+                            ModPackCodec.encodeModArtifacts(project, bigEndian, compactHd, bundleAsOuterZip = true).first().bytes
+                        } else Sm64Codecs.encodeBundleZip(project, bigEndian, includeVoices, compactHd)
+                    }
                     ExportFormat.CHAR_SELECT_MOD -> Sm64Codecs.encodeBundleZip(
                         project.copy(type = ProjectType.CHAR_SELECT),
                         bigEndian,
@@ -608,10 +656,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun reportExportResult(success: Boolean, fileName: String, byteCount: Int) {
         _pendingExport.value = null
         _exportTarget.value = null
-        _snackbarMessage.value = if (success) {
-            "Exported $fileName (${"%.1f".format(byteCount / 1024.0)} KB)"
+        val next = exportQueue.removeFirstOrNull()
+        if (success) {
+            if (next != null) {
+                _snackbarMessage.value = "Saved $fileName — next part: ${next.fileName}"
+                _pendingExport.value = next
+            } else {
+                _snackbarMessage.value = "Exported $fileName (${ModPackCodec.formatBytes(byteCount.toLong())})"
+            }
         } else {
-            "Export cancelled or failed."
+            exportQueue.clear()
+            _snackbarMessage.value = "Export cancelled or failed."
         }
     }
 
@@ -668,6 +723,228 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setShowAxes(show: Boolean) {
         viewModelScope.launch { preferences.setShowAxes(show) }
+    }
+
+    fun setTouchPadEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setTouchPadEnabled(enabled) }
+    }
+
+    fun setTouchPadScale(scale: Float) {
+        viewModelScope.launch { preferences.setTouchPadScale(scale) }
+    }
+
+    fun setTouchPadOpacity(opacity: Float) {
+        viewModelScope.launch { preferences.setTouchPadOpacity(opacity) }
+    }
+
+    fun setInvertCameraY(invert: Boolean) {
+        viewModelScope.launch { preferences.setInvertCameraY(invert) }
+    }
+
+    fun setCameraSensitivity(sens: Float) {
+        viewModelScope.launch { preferences.setCameraSensitivity(sens) }
+    }
+
+    fun setCoopDxBinding(action: CoopDxBindableAction, keyCode: Int) {
+        viewModelScope.launch { preferences.setCoopDxBinding(action, keyCode) }
+    }
+
+    fun resetCoopDxControls() {
+        viewModelScope.launch {
+            preferences.resetCoopDxControls()
+            _snackbarMessage.value = "Reset CoopDX controls to defaults"
+        }
+    }
+
+    // ---------- Mod Maker, .z64 ROM Porter & CoopDX Preview ----------
+    fun createModFromTemplate(name: String, template: ModTemplateKind) {
+        val created = ModPackCodec.buildModTemplate(name, template)
+        viewModelScope.launch {
+            repository.save(created)
+            _activeMod.value = created
+            _activeProject.value = created
+            _destination.value = StudioDestination.MOD_MAKER
+            _snackbarMessage.value = "Created mod '${created.name}'"
+        }
+    }
+
+    fun selectModProject(project: StudioProject) {
+        _activeMod.value = project
+        _activeProject.value = project
+        _destination.value = StudioDestination.MOD_MAKER
+    }
+
+    fun updateModPack(pack: ModPackDocument) {
+        val current = _activeMod.value ?: return
+        val next = current.copy(
+            name = pack.displayName.ifBlank { current.name },
+            updatedAt = System.currentTimeMillis(),
+            modPack = pack
+        )
+        _activeMod.value = next
+        _activeProject.value = next
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(250)
+            repository.save(next)
+        }
+    }
+
+    fun importModZipBytes(fileName: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) { ModPackCodec.importModZip(fileName, bytes) }
+            result.onSuccess { mod ->
+                repository.save(mod)
+                _activeMod.value = mod
+                _activeProject.value = mod
+                _destination.value = StudioDestination.MOD_MAKER
+                _snackbarMessage.value = "Imported mod '${mod.name}' (${mod.modPack?.files?.size ?: 0} files)"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Mod ZIP import failed: ${err.localizedMessage ?: "Invalid archive"}"
+            }
+        }
+    }
+
+    fun importModFolderUri(treeUri: android.net.Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                ModPackCodec.importModFolder(getApplication(), treeUri)
+            }
+            result.onSuccess { mod ->
+                repository.save(mod)
+                _activeMod.value = mod
+                _activeProject.value = mod
+                _destination.value = StudioDestination.MOD_MAKER
+                _snackbarMessage.value = "Imported folder mod '${mod.name}' (${mod.modPack?.files?.size ?: 0} files)"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Folder import failed: ${err.localizedMessage ?: "Unreadable folder"}"
+            }
+        }
+    }
+
+    fun attachStarterLevelToActiveMod() {
+        val current = _activeMod.value ?: return
+        val lvl = StudioTemplates.buildProject(
+            name = "${current.name} Stage",
+            symbolInput = "${current.symbolName}_stage",
+            template = StarterTemplate.FLOATING_ARENA
+        ).level ?: return
+        val next = current.copy(level = lvl, updatedAt = System.currentTimeMillis())
+        _activeMod.value = next
+        _activeProject.value = next
+        viewModelScope.launch {
+            repository.save(next)
+            _snackbarMessage.value = "Attached starter level to ${current.name}"
+        }
+    }
+
+    fun attachStarterActorToActiveMod() {
+        val current = _activeMod.value ?: return
+        val actor = StudioTemplates.buildProject(
+            name = "${current.name} Rig",
+            symbolInput = "${current.symbolName}_actor",
+            template = StarterTemplate.CS_MOD_HERO
+        ).actor ?: return
+        val next = current.copy(actor = actor, updatedAt = System.currentTimeMillis())
+        _activeMod.value = next
+        _activeProject.value = next
+        viewModelScope.launch {
+            repository.save(next)
+            _snackbarMessage.value = "Attached starter model rig to ${current.name}"
+        }
+    }
+
+    fun openActiveModLevelInEditor() {
+        val mod = _activeMod.value ?: return
+        val lvl = mod.level ?: return
+        _activeProject.value = mod.copy(type = ProjectType.LEVEL, level = lvl)
+        _selectedObjectId.value = lvl.objects.firstOrNull()?.id
+        _selectedPlatformId.value = lvl.platforms.firstOrNull()?.id
+        _destination.value = StudioDestination.EDITOR
+    }
+
+    fun openActiveModActorInEditor() {
+        val mod = _activeMod.value ?: return
+        val actor = mod.actor ?: return
+        _activeProject.value = mod.copy(type = ProjectType.ACTOR, actor = actor)
+        _selectedNodeId.value = actor.geoNodes.firstOrNull()?.id
+        _destination.value = StudioDestination.EDITOR
+    }
+
+    fun exportModArtifacts(project: StudioProject, bundleOuterZip: Boolean) {
+        viewModelScope.launch {
+            val artifacts = withContext(Dispatchers.Default) {
+                ModPackCodec.encodeModArtifacts(
+                    project = project,
+                    bigEndian = settings.value.defaultBigEndian,
+                    compactHd = settings.value.compactHdPack,
+                    bundleAsOuterZip = bundleOuterZip
+                )
+            }
+            if (artifacts.isEmpty()) {
+                _snackbarMessage.value = "Nothing to export."
+                return@launch
+            }
+            exportQueue.clear()
+            artifacts.drop(1).forEach {
+                exportQueue.addLast(PendingExport(it.fileName, it.mimeType, it.bytes))
+            }
+            val first = artifacts.first()
+            _pendingExport.value = PendingExport(first.fileName, first.mimeType, first.bytes)
+        }
+    }
+
+    fun updateRomPortOptions(options: RomPortOptions) {
+        _romPortOptions.value = options
+    }
+
+    fun inspectRomUri(uri: android.net.Uri, fileName: String, sizeBytes: Long) {
+        viewModelScope.launch {
+            _romPortScanning.value = true
+            _romPortError.value = null
+            _romBuiltProject.value = null
+            val opts = _romPortOptions.value
+            val result = withContext(Dispatchers.Default) {
+                Z64RomPorter.inspectRomFromUri(getApplication(), uri, fileName, sizeBytes, opts)
+            }
+            _romPortScanning.value = false
+            result.onSuccess { rep ->
+                _romPortReport.value = rep
+                val splitMsg = if (rep.requiresSplit) " · Auto-split into ${rep.splitParts.size} parts" else ""
+                _snackbarMessage.value = "Scanned ${rep.internalTitle}$splitMsg"
+            }.onFailure { err ->
+                _romPortError.value = err.localizedMessage ?: "Invalid N64 ROM file."
+            }
+        }
+    }
+
+    fun buildRomPortProject() {
+        val rep = _romPortReport.value ?: return
+        val built = Z64RomPorter.buildPortProject(rep, _romPortOptions.value)
+        _romBuiltProject.value = built
+        _activeMod.value = built
+        viewModelScope.launch {
+            repository.save(built)
+            _snackbarMessage.value = "Built editable port '${built.name}' (${rep.splitParts.size} part(s))"
+        }
+    }
+
+    fun openRomPortInModMaker() {
+        val built = _romBuiltProject.value ?: return
+        _activeMod.value = built
+        _activeProject.value = built
+        _destination.value = StudioDestination.MOD_MAKER
+    }
+
+    fun openPreviewForProject(project: StudioProject, returnTo: StudioDestination) {
+        previewReturnDest = returnTo
+        _previewProject.value = project
+        stopPlayback()
+        _destination.value = StudioDestination.COOP_PREVIEW
+    }
+
+    fun exitPreview() {
+        _destination.value = previewReturnDest
     }
 
     // ---------- Optional Gemini Actions ----------
@@ -828,5 +1105,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _showGeminiSheet.value = false
         _geminiState.value = GeminiUiState.Idle
         _preferredGeminiMode.value = null
+    }
+
+    fun generateLuaScriptWithGemini(prompt: String) {
+        val mod = _activeMod.value ?: return
+        if (!settings.value.geminiEnabled || prompt.isBlank()) return
+        val existing = mod.modPack?.files?.map { it.path }.orEmpty()
+        viewModelScope.launch {
+            _geminiState.value = GeminiUiState.Loading
+            try {
+                val patch = geminiRepo.generateLuaScript(prompt, mod.symbolName, existing)
+                _geminiState.value = GeminiUiState.LuaScriptReady(patch)
+            } catch (e: TimeoutCancellationException) {
+                _geminiState.value = GeminiUiState.Error("Lua script generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini Lua script gen failed", e)
+                _geminiState.value = GeminiUiState.Error(e.localizedMessage ?: "Lua generation failed.")
+            }
+        }
+    }
+
+    fun applyLuaScriptPatch(patch: GeneratedLuaScriptPatch) {
+        val mod = _activeMod.value ?: return
+        val pack = mod.modPack ?: ModPackDocument(displayName = mod.name)
+        val safePath = ModPackCodec.sanitizeRelativePath(patch.fileName) ?: "generated_script.lua"
+        val newFile = ModFile(
+            path = safePath,
+            kind = ModFileKind.LUA,
+            content = patch.luaCode,
+            byteSize = patch.luaCode.toByteArray().size.toLong()
+        )
+        updateModPack(pack.copy(files = pack.files + newFile))
+        _showGeminiSheet.value = false
+        _geminiState.value = GeminiUiState.Idle
+        _preferredGeminiMode.value = null
+        _snackbarMessage.value = "Added Lua script '$safePath'"
     }
 }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,19 +22,27 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -40,12 +50,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.CoopDxBindableAction
+import com.example.data.CoopDxControlsConfig
 import com.example.data.StudioSettings
+import com.example.data.formatKeyCodeLabel
+import com.example.input.GamepadController
 import com.example.input.GamepadState
 import com.example.input.LocalGamepadState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
+import com.example.ui.theme.StudioCyanContainer
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioTextPrimary
@@ -55,12 +70,20 @@ import com.example.ui.theme.StudioTextSecondary
 fun SettingsScreen(
     settings: StudioSettings,
     isHorizontal: Boolean = true,
+    gamepadController: GamepadController? = null,
     onSetGeminiEnabled: (Boolean) -> Unit,
     onSetBigEndian: (Boolean) -> Unit,
     onSetDynosZip: (Boolean) -> Unit,
     onSetCompactHdPack: (Boolean) -> Unit,
     onSetShowGrid: (Boolean) -> Unit,
     onSetShowAxes: (Boolean) -> Unit,
+    onSetTouchPadEnabled: (Boolean) -> Unit = {},
+    onSetTouchPadScale: (Float) -> Unit = {},
+    onSetTouchPadOpacity: (Float) -> Unit = {},
+    onSetInvertCameraY: (Boolean) -> Unit = {},
+    onSetCameraSensitivity: (Float) -> Unit = {},
+    onSetCoopDxBinding: (CoopDxBindableAction, Int) -> Unit = { _, _ -> },
+    onResetCoopDxControls: () -> Unit = {},
     onOpenApkGuide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -96,11 +119,25 @@ fun SettingsScreen(
                 )
             }
             Text(
-                "When turned on, adds a sparkle button to draft SM64 level layouts, bone keyframe animations, Texture DSL scripts, Moveset Lua actions, and answer modding questions.",
+                "When turned on, adds a sparkle button to draft SM64 level layouts, bone keyframe animations, Texture DSL scripts, Mod Maker Lua scripts, and answer modding questions.",
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioTextSecondary
             )
         }
+    }
+
+    val coopControlsCard: @Composable () -> Unit = {
+        CoopDxControlsCard(
+            config = settings.coopDxControls,
+            gamepadController = gamepadController,
+            onSetTouchPadEnabled = onSetTouchPadEnabled,
+            onSetTouchPadScale = onSetTouchPadScale,
+            onSetTouchPadOpacity = onSetTouchPadOpacity,
+            onSetInvertCameraY = onSetInvertCameraY,
+            onSetCameraSensitivity = onSetCameraSensitivity,
+            onSetBinding = onSetCoopDxBinding,
+            onResetDefaults = onResetCoopDxControls
+        )
     }
 
     val gamepadCard: @Composable () -> Unit = {
@@ -184,7 +221,7 @@ fun SettingsScreen(
         ) {
             Column {
                 Text("Studio Settings", style = MaterialTheme.typography.headlineSmall, color = StudioTextPrimary)
-                Text("Configure optional AI, hardware controllers, binary defaults, and viewport overlays.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                Text("Configure CoopDX preview controls, optional AI, hardware controllers, and export defaults.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -195,16 +232,17 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    coopControlsCard()
                     gamepadCard()
-                    geminiCard()
-                    apkCard()
                 }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    geminiCard()
                     exportCard()
                     viewportCard()
+                    apkCard()
                 }
             }
         }
@@ -217,14 +255,170 @@ fun SettingsScreen(
             item {
                 Column {
                     Text("Studio Settings", style = MaterialTheme.typography.headlineSmall, color = StudioTextPrimary)
-                    Text("Configure optional AI, hardware controllers, binary defaults, and viewport overlays.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    Text("Configure CoopDX preview controls, optional AI, hardware controllers, and export defaults.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                 }
             }
+            item { coopControlsCard() }
             item { gamepadCard() }
             item { geminiCard() }
             item { exportCard() }
             item { viewportCard() }
             item { apkCard() }
+        }
+    }
+}
+
+@Composable
+private fun CoopDxControlsCard(
+    config: CoopDxControlsConfig,
+    gamepadController: GamepadController?,
+    onSetTouchPadEnabled: (Boolean) -> Unit,
+    onSetTouchPadScale: (Float) -> Unit,
+    onSetTouchPadOpacity: (Float) -> Unit,
+    onSetInvertCameraY: (Boolean) -> Unit,
+    onSetCameraSensitivity: (Float) -> Unit,
+    onSetBinding: (CoopDxBindableAction, Int) -> Unit,
+    onResetDefaults: () -> Unit
+) {
+    var listeningAction by remember { mutableStateOf<CoopDxBindableAction?>(null) }
+
+    DisposableEffect(listeningAction, gamepadController) {
+        if (listeningAction != null && gamepadController != null) {
+            val target = listeningAction!!
+            gamepadController.setRawKeyCapture { keyCode ->
+                onSetBinding(target, keyCode)
+                listeningAction = null
+            }
+        } else {
+            gamepadController?.setRawKeyCapture(null)
+        }
+        onDispose {
+            gamepadController?.setRawKeyCapture(null)
+        }
+    }
+
+    StudioCardPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.SportsEsports, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(24.dp))
+                Column {
+                    Text("CoopDX Preview Controls", style = MaterialTheme.typography.titleMedium, color = StudioCyan)
+                    Text(
+                        "Shared by Mod Maker & .z64 Port live preview",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioTextSecondary
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    listeningAction = null
+                    onResetDefaults()
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_coopdx_reset_button")
+            ) {
+                Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset controls", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reset", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        SettingToggleRow(
+            title = "On-Screen N64 Touch Pad",
+            subtitle = "Show virtual analog stick and A/B/Z/C/X buttons in Preview.",
+            checked = config.touchPadEnabled,
+            tag = "settings_touch_pad_toggle",
+            onChange = onSetTouchPadEnabled
+        )
+
+        if (config.touchPadEnabled) {
+            PrecisionSlider(
+                label = "Touch Pad Scale",
+                value = config.touchPadScale,
+                range = 0.8f..1.3f,
+                readout = "${(config.touchPadScale * 100).toInt()}%",
+                accent = StudioCyan,
+                onValueChange = onSetTouchPadScale
+            )
+            PrecisionSlider(
+                label = "Touch Pad Opacity",
+                value = config.touchPadOpacity,
+                range = 0.4f..1.0f,
+                readout = "${(config.touchPadOpacity * 100).toInt()}%",
+                accent = StudioAmber,
+                onValueChange = onSetTouchPadOpacity
+            )
+        }
+
+        SettingToggleRow(
+            title = "Invert Camera Y",
+            subtitle = "Flip vertical pitch while orbiting in Preview.",
+            checked = config.invertCameraY,
+            tag = "settings_invert_cam_y_toggle",
+            onChange = onSetInvertCameraY
+        )
+        PrecisionSlider(
+            label = "Camera Sensitivity",
+            value = config.cameraSensitivity,
+            range = 0.5f..2.0f,
+            readout = "${"%.1f".format(config.cameraSensitivity)}×",
+            accent = StudioEmerald,
+            onValueChange = onSetCameraSensitivity
+        )
+
+        Text("Physical Gamepad Bindings", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+        Text(
+            if (listeningAction != null) "Press any controller button for ${listeningAction!!.label} (tap row to cancel)."
+            else "Tap an action below to rebind it to a physical controller button.",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (listeningAction != null) StudioAmber else StudioTextSecondary
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CoopDxBindableAction.entries.forEach { action ->
+                val isListening = listeningAction == action
+                val keyLabel = if (isListening) "Listening..." else formatKeyCodeLabel(config.keyCodeFor(action))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isListening) StudioAmber.copy(alpha = 0.16f) else StudioObsidian)
+                        .border(
+                            1.dp,
+                            if (isListening) StudioAmber else StudioBorder.copy(alpha = 0.7f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable {
+                            listeningAction = if (isListening) null else action
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("bind_${action.name.lowercase()}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(action.label, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                    Surface(
+                        color = if (isListening) StudioAmber else StudioCyanContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            keyLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isListening) Color(0xFF281400) else StudioCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -292,7 +486,7 @@ private fun GamepadSettingsCard(state: GamepadState) {
         }
 
         Text(
-            "Sticks: Orbit 3D · LT/RT: Zoom · R3: Reset cam · A: Play/Pause · B: Back · X: Upscale / Onion · Y: Vanilla Levels · LB/RB: Undo/Redo or Tab · D-Pad L/R: Scrub frame · START: Export · SELECT: Guide",
+            "In Preview: Left Stick moves · Right Stick orbits · Bound buttons trigger A/B/Z/C/X/START.\nIn Editors: Sticks orbit 3D · LT/RT zoom · A play/pause · B back · LB/RB undo/redo.",
             style = MaterialTheme.typography.labelSmall,
             color = StudioTextSecondary
         )

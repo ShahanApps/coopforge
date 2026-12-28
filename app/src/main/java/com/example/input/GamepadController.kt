@@ -40,7 +40,9 @@ data class GamepadState(
     val leftTrigger: Float = 0f,
     val rightTrigger: Float = 0f,
     val lastButtonLabel: String? = null,
-    val resetCameraTick: Int = 0
+    val resetCameraTick: Int = 0,
+    val pressedKeyCodes: Set<Int> = emptySet(),
+    val lastRawKeyCode: Int? = null
 )
 
 val LocalGamepadState = staticCompositionLocalOf<StateFlow<GamepadState>> {
@@ -62,6 +64,12 @@ class GamepadController(context: Context) : InputManager.InputDeviceListener {
 
     private var hatX = 0f
     private var hatY = 0f
+    private var rawKeyCaptureCallback: ((Int) -> Unit)? = null
+    var suppressGlobalShortcuts: Boolean = false
+
+    fun setRawKeyCapture(callback: ((Int) -> Unit)?) {
+        rawKeyCaptureCallback = callback
+    }
 
     fun start() {
         refreshConnectedDevice()
@@ -94,6 +102,38 @@ class GamepadController(context: Context) : InputManager.InputDeviceListener {
 
     fun handleKeyDown(event: KeyEvent): Boolean {
         val fromPad = isFromGamepad(event.source)
+        val isRemappableKey = fromPad || isKnownGamepadKey(event.keyCode)
+
+        // Interactive button remapping in Settings intercepts next press
+        val capture = rawKeyCaptureCallback
+        if (capture != null && isRemappableKey && event.repeatCount == 0 && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            rawKeyCaptureCallback = null
+            _state.value = _state.value.copy(
+                isConnected = true,
+                deviceName = event.device?.name ?: _state.value.deviceName,
+                lastRawKeyCode = event.keyCode,
+                lastButtonLabel = com.example.data.formatKeyCodeLabel(event.keyCode)
+            )
+            capture(event.keyCode)
+            return true
+        }
+
+        if (isRemappableKey) {
+            val cur = _state.value
+            val label = com.example.data.formatKeyCodeLabel(event.keyCode)
+            _state.value = cur.copy(
+                isConnected = true,
+                deviceName = event.device?.name ?: cur.deviceName,
+                pressedKeyCodes = cur.pressedKeyCodes + event.keyCode,
+                lastRawKeyCode = event.keyCode,
+                lastButtonLabel = label
+            )
+        }
+
+        if (suppressGlobalShortcuts && isRemappableKey && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return true
+        }
+
         val action = when (event.keyCode) {
             KeyEvent.KEYCODE_BUTTON_A -> GamepadAction.CONFIRM
             KeyEvent.KEYCODE_BUTTON_B -> GamepadAction.BACK
@@ -109,7 +149,7 @@ class GamepadController(context: Context) : InputManager.InputDeviceListener {
             KeyEvent.KEYCODE_DPAD_UP -> if (fromPad) GamepadAction.DPAD_UP else null
             KeyEvent.KEYCODE_DPAD_DOWN -> if (fromPad) GamepadAction.DPAD_DOWN else null
             else -> null
-        } ?: return false
+        } ?: return isRemappableKey
 
         if (event.repeatCount == 0 || action == GamepadAction.DPAD_LEFT || action == GamepadAction.DPAD_RIGHT) {
             val cur = _state.value
@@ -126,22 +166,32 @@ class GamepadController(context: Context) : InputManager.InputDeviceListener {
     }
 
     fun handleKeyUp(event: KeyEvent): Boolean {
-        return when (event.keyCode) {
-            KeyEvent.KEYCODE_BUTTON_A,
-            KeyEvent.KEYCODE_BUTTON_B,
-            KeyEvent.KEYCODE_BUTTON_X,
-            KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_L1,
-            KeyEvent.KEYCODE_BUTTON_R1,
-            KeyEvent.KEYCODE_BUTTON_START,
-            KeyEvent.KEYCODE_BUTTON_SELECT,
-            KeyEvent.KEYCODE_BUTTON_THUMBR -> true
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN -> isFromGamepad(event.source)
-            else -> false
+        val fromPad = isFromGamepad(event.source)
+        val isRemappableKey = fromPad || isKnownGamepadKey(event.keyCode)
+        if (isRemappableKey) {
+            val cur = _state.value
+            _state.value = cur.copy(pressedKeyCodes = cur.pressedKeyCodes - event.keyCode)
+            return true
         }
+        return false
+    }
+
+    private fun isKnownGamepadKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A,
+        KeyEvent.KEYCODE_BUTTON_B,
+        KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y,
+        KeyEvent.KEYCODE_BUTTON_L1,
+        KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_L2,
+        KeyEvent.KEYCODE_BUTTON_R2,
+        KeyEvent.KEYCODE_BUTTON_THUMBL,
+        KeyEvent.KEYCODE_BUTTON_THUMBR,
+        KeyEvent.KEYCODE_BUTTON_START,
+        KeyEvent.KEYCODE_BUTTON_SELECT,
+        KeyEvent.KEYCODE_BUTTON_C,
+        KeyEvent.KEYCODE_BUTTON_Z -> true
+        else -> false
     }
 
     fun handleMotionEvent(event: MotionEvent): Boolean {

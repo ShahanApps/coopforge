@@ -58,6 +58,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.GeneratedAnimPatch
 import com.example.ai.GeneratedLevelPatch
+import com.example.ai.GeneratedLuaScriptPatch
 import com.example.ai.GeneratedMovesetPatch
 import com.example.ai.GeneratedTexturePatch
 import com.example.codec.Sm64Codecs
@@ -277,6 +278,10 @@ fun ExportDialog(
             ProjectType.VOICE_PACK -> listOf(
                 ExportFormat.C_SOURCE_ZIP,
                 ExportFormat.CHAR_SELECT_MOD,
+                ExportFormat.PROJECT_JSON
+            )
+            ProjectType.MOD_PACK, ProjectType.ROM_PORT -> listOf(
+                ExportFormat.C_SOURCE_ZIP,
                 ExportFormat.PROJECT_JSON
             )
             else -> listOf(
@@ -646,13 +651,18 @@ fun GeminiAssistantDialog(
     onGenerateAnim: (String) -> Unit,
     onGenerateTexture: (String) -> Unit,
     onGenerateMoveset: (String) -> Unit,
+    onGenerateLuaScript: (String) -> Unit = {},
     onApplyLevel: (GeneratedLevelPatch) -> Unit,
     onApplyAnim: (GeneratedAnimPatch) -> Unit,
     onApplyTexture: (GeneratedTexturePatch) -> Unit,
-    onApplyMoveset: (GeneratedMovesetPatch) -> Unit
+    onApplyMoveset: (GeneratedMovesetPatch) -> Unit,
+    onApplyLuaScript: (GeneratedLuaScriptPatch) -> Unit = {}
 ) {
     val availableModes = remember(activeProject?.type) {
         buildList {
+            if (activeProject?.type == ProjectType.MOD_PACK || activeProject?.type == ProjectType.ROM_PORT) {
+                add("Lua Script")
+            }
             if (activeProject?.type == ProjectType.LEVEL) add("Level Layout")
             if (activeProject?.actor != null) {
                 add("Anim Keys")
@@ -760,6 +770,21 @@ fun GeminiAssistantDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Add Moveset Action") }
             }
+            is GeminiUiState.LuaScriptReady -> StudioCardPanel {
+                Text(state.patch.fileName, style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+                Text(state.patch.summary, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                Text(
+                    state.patch.luaCode.take(260),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    color = StudioEmerald,
+                    modifier = Modifier.fillMaxWidth().background(StudioObsidian, RoundedCornerShape(8.dp)).padding(8.dp)
+                )
+                Button(
+                    onClick = { onApplyLuaScript(state.patch) },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Add Script to Mod") }
+            }
             is GeminiUiState.Error -> Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -775,6 +800,7 @@ fun GeminiAssistantDialog(
     }
 
     val promptLabel = when (currentMode) {
+        "Lua Script" -> "Describe the mod script..."
         "Level Layout" -> "Describe your stage..."
         "Anim Keys" -> "Describe the model's motion..."
         "Texture DSL" -> "Describe the 16x16 emblem/texture..."
@@ -782,6 +808,7 @@ fun GeminiAssistantDialog(
         else -> "Ask about sm64coopdx C / Lua..."
     }
     val promptPlaceholder = when (currentMode) {
+        "Lua Script" -> "chat command /lowgrav toggling low gravity"
         "Level Layout" -> "floating lava arena with 4 coins"
         "Anim Keys" -> "victory jump raising both arms"
         "Texture DSL" -> "golden lightning bolt on navy badge"
@@ -790,6 +817,7 @@ fun GeminiAssistantDialog(
     }
     val runGenerate: () -> Unit = {
         when (currentMode) {
+            "Lua Script" -> onGenerateLuaScript(prompt)
             "Level Layout" -> onGenerateLevel(prompt)
             "Anim Keys" -> onGenerateAnim(prompt)
             "Texture DSL" -> onGenerateTexture(prompt)

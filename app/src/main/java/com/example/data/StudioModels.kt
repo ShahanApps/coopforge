@@ -14,7 +14,9 @@ enum class ProjectType(
     ACTOR("Model / Actor", ".bin", ".bin"),
     ANIMATION("Model Anim", "ANIM", ".bin"),
     VOICE_PACK("Voice Pack", "SFX", ".zip"),
-    CHAR_SELECT("Char Select Mod", "[CS]", ".zip")
+    CHAR_SELECT("Char Select Mod", "[CS]", ".zip"),
+    MOD_PACK("Full Mod", "MOD", ".zip"),
+    ROM_PORT(".z64 Port", "ROM", ".zip")
 }
 
 enum class SurfaceType(val sm64Constant: String, val label: String, val defaultColor: Long) {
@@ -421,6 +423,75 @@ hook_event(HOOK_MARIO_UPDATE, function(m)
 end)"""
 }
 
+const val MAX_MOD_PART_BYTES: Long = 35L * 1024L * 1024L
+
+enum class ModFileKind(val label: String, val badge: String) {
+    LUA("Lua Script", "LUA"),
+    C("C Source", "C"),
+    HEADER("Header", "H"),
+    TEXT("Text / Docs", "TXT"),
+    ASSET("Asset Note", "BIN")
+}
+
+data class ModFile(
+    val id: String = newId(),
+    val path: String = "main.lua",
+    val kind: ModFileKind = ModFileKind.LUA,
+    val content: String = "",
+    val byteSize: Long = 0L,
+    val readOnly: Boolean = false
+)
+
+data class ModSplitPart(
+    val partIndex: Int,
+    val totalParts: Int,
+    val fileName: String,
+    val modName: String,
+    val estimatedBytes: Long,
+    val summary: String,
+    val entryPaths: List<String> = emptyList()
+)
+
+data class RomPortReport(
+    val sourceFileName: String = "",
+    val internalTitle: String = "",
+    val gameCode: String = "",
+    val region: String = "Unknown",
+    val romFormat: String = ".z64",
+    val crc1Hex: String = "00000000",
+    val crc2Hex: String = "00000000",
+    val romSizeBytes: Long = 0L,
+    val isExtendedHack: Boolean = false,
+    val mio0BlockCount: Int = 0,
+    val mio0SampleOffsets: List<String> = emptyList(),
+    val scannedObjectCount: Int = 0,
+    val scannedWarpCount: Int = 0,
+    val estimatedTotalBytes: Long = 0L,
+    val maxPartBytes: Long = MAX_MOD_PART_BYTES,
+    val splitParts: List<ModSplitPart> = emptyList(),
+    val asmWarnings: List<String> = emptyList(),
+    val compactHdApplied: Boolean = true,
+    val keepSharpEnabled: Boolean = true
+) {
+    val requiresSplit: Boolean get() = splitParts.size > 1 || estimatedTotalBytes > maxPartBytes
+}
+
+data class ModPackDocument(
+    val displayName: String = "Custom CoopDX Mod",
+    val description: String = "Built in CoopForge Mod Maker.",
+    val author: String = "Modder",
+    val version: String = "1.0.0",
+    val deluxeOnly: Boolean = true,
+    val templateId: String = "blank",
+    val files: List<ModFile> = emptyList(),
+    val attachedLevels: List<LevelDocument> = emptyList(),
+    val attachedActors: List<ActorDocument> = emptyList(),
+    val attachedActorNames: List<String> = emptyList(),
+    val attachedLevelNames: List<String> = emptyList(),
+    val romPortReport: RomPortReport? = null,
+    val splitParts: List<ModSplitPart> = emptyList()
+)
+
 data class StudioProject(
     val id: String = newId(),
     val name: String,
@@ -430,7 +501,8 @@ data class StudioProject(
     val updatedAt: Long = System.currentTimeMillis(),
     val notes: String = "",
     val level: LevelDocument? = null,
-    val actor: ActorDocument? = null
+    val actor: ActorDocument? = null,
+    val modPack: ModPackDocument? = null
 )
 
 fun newId(): String = UUID.randomUUID().toString()
@@ -489,6 +561,7 @@ object StudioJson {
         put("notes", project.notes)
         project.level?.let { put("level", encodeLevel(it)) }
         project.actor?.let { put("actor", encodeActor(it)) }
+        project.modPack?.let { put("modPack", encodeModPack(it)) }
     }.toString(2)
 
     fun decodeProject(raw: String): StudioProject {
@@ -503,7 +576,8 @@ object StudioJson {
             updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
             notes = o.optString("notes", ""),
             level = o.optJSONObject("level")?.let { decodeLevel(it) },
-            actor = o.optJSONObject("actor")?.let { decodeActor(it) }
+            actor = o.optJSONObject("actor")?.let { decodeActor(it) },
+            modPack = o.optJSONObject("modPack")?.let { decodeModPack(it) }
         )
     }
 
@@ -1021,6 +1095,171 @@ object StudioJson {
             charSelect = cs,
             textures = textures,
             movesets = movesets
+        )
+    }
+
+    private fun encodeSplitParts(parts: List<ModSplitPart>): JSONArray = JSONArray().apply {
+        parts.forEach { pt ->
+            put(JSONObject().apply {
+                put("partIndex", pt.partIndex)
+                put("totalParts", pt.totalParts)
+                put("fileName", pt.fileName)
+                put("modName", pt.modName)
+                put("estimatedBytes", pt.estimatedBytes)
+                put("summary", pt.summary)
+                put("entryPaths", JSONArray(pt.entryPaths))
+            })
+        }
+    }
+
+    private fun decodeSplitParts(arr: JSONArray?): List<ModSplitPart> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<ModSplitPart>()
+        for (i in 0 until arr.length()) {
+            val pt = arr.getJSONObject(i)
+            val entries = mutableListOf<String>()
+            pt.optJSONArray("entryPaths")?.let { eArr ->
+                for (j in 0 until eArr.length()) entries += eArr.optString(j)
+            }
+            out += ModSplitPart(
+                partIndex = pt.optInt("partIndex", i + 1),
+                totalParts = pt.optInt("totalParts", arr.length()),
+                fileName = pt.optString("fileName", "mod_part${i + 1}.zip"),
+                modName = pt.optString("modName", "Part ${i + 1}"),
+                estimatedBytes = pt.optLong("estimatedBytes", 0L),
+                summary = pt.optString("summary", ""),
+                entryPaths = entries
+            )
+        }
+        return out
+    }
+
+    fun encodeModPack(m: ModPackDocument): JSONObject = JSONObject().apply {
+        put("displayName", m.displayName)
+        put("description", m.description)
+        put("author", m.author)
+        put("version", m.version)
+        put("deluxeOnly", m.deluxeOnly)
+        put("templateId", m.templateId)
+        put("files", JSONArray().apply {
+            m.files.forEach { f ->
+                put(JSONObject().apply {
+                    put("id", f.id)
+                    put("path", f.path)
+                    put("kind", f.kind.name)
+                    put("content", f.content)
+                    put("byteSize", f.byteSize)
+                    put("readOnly", f.readOnly)
+                })
+            }
+        })
+        put("attachedLevels", JSONArray().apply { m.attachedLevels.forEach { put(encodeLevel(it)) } })
+        put("attachedActors", JSONArray().apply { m.attachedActors.forEach { put(encodeActor(it)) } })
+        put("attachedLevelNames", JSONArray(m.attachedLevelNames))
+        put("attachedActorNames", JSONArray(m.attachedActorNames))
+        put("splitParts", encodeSplitParts(m.splitParts))
+        m.romPortReport?.let { r ->
+            put("romPortReport", JSONObject().apply {
+                put("sourceFileName", r.sourceFileName)
+                put("internalTitle", r.internalTitle)
+                put("gameCode", r.gameCode)
+                put("region", r.region)
+                put("romFormat", r.romFormat)
+                put("crc1Hex", r.crc1Hex)
+                put("crc2Hex", r.crc2Hex)
+                put("romSizeBytes", r.romSizeBytes)
+                put("isExtendedHack", r.isExtendedHack)
+                put("mio0BlockCount", r.mio0BlockCount)
+                put("mio0SampleOffsets", JSONArray(r.mio0SampleOffsets))
+                put("scannedObjectCount", r.scannedObjectCount)
+                put("scannedWarpCount", r.scannedWarpCount)
+                put("estimatedTotalBytes", r.estimatedTotalBytes)
+                put("maxPartBytes", r.maxPartBytes)
+                put("splitParts", encodeSplitParts(r.splitParts))
+                put("asmWarnings", JSONArray(r.asmWarnings))
+                put("compactHdApplied", r.compactHdApplied)
+                put("keepSharpEnabled", r.keepSharpEnabled)
+            })
+        }
+    }
+
+    fun decodeModPack(o: JSONObject): ModPackDocument {
+        val files = mutableListOf<ModFile>()
+        o.optJSONArray("files")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val f = arr.getJSONObject(i)
+                val kind = runCatching { ModFileKind.valueOf(f.optString("kind", "LUA")) }.getOrDefault(ModFileKind.LUA)
+                files += ModFile(
+                    id = f.optString("id", newId()),
+                    path = f.optString("path", "file_$i.lua"),
+                    kind = kind,
+                    content = f.optString("content", ""),
+                    byteSize = f.optLong("byteSize", 0L),
+                    readOnly = f.optBoolean("readOnly", false)
+                )
+            }
+        }
+        val levels = mutableListOf<LevelDocument>()
+        o.optJSONArray("attachedLevels")?.let { arr ->
+            for (i in 0 until arr.length()) levels += decodeLevel(arr.getJSONObject(i))
+        }
+        val actors = mutableListOf<ActorDocument>()
+        o.optJSONArray("attachedActors")?.let { arr ->
+            for (i in 0 until arr.length()) actors += decodeActor(arr.getJSONObject(i))
+        }
+        val levelNames = mutableListOf<String>()
+        o.optJSONArray("attachedLevelNames")?.let { arr ->
+            for (i in 0 until arr.length()) levelNames += arr.optString(i)
+        }
+        val actorNames = mutableListOf<String>()
+        o.optJSONArray("attachedActorNames")?.let { arr ->
+            for (i in 0 until arr.length()) actorNames += arr.optString(i)
+        }
+        val report = o.optJSONObject("romPortReport")?.let { r ->
+            val offsets = mutableListOf<String>()
+            r.optJSONArray("mio0SampleOffsets")?.let { arr ->
+                for (i in 0 until arr.length()) offsets += arr.optString(i)
+            }
+            val warns = mutableListOf<String>()
+            r.optJSONArray("asmWarnings")?.let { arr ->
+                for (i in 0 until arr.length()) warns += arr.optString(i)
+            }
+            RomPortReport(
+                sourceFileName = r.optString("sourceFileName", ""),
+                internalTitle = r.optString("internalTitle", ""),
+                gameCode = r.optString("gameCode", ""),
+                region = r.optString("region", "Unknown"),
+                romFormat = r.optString("romFormat", ".z64"),
+                crc1Hex = r.optString("crc1Hex", "00000000"),
+                crc2Hex = r.optString("crc2Hex", "00000000"),
+                romSizeBytes = r.optLong("romSizeBytes", 0L),
+                isExtendedHack = r.optBoolean("isExtendedHack", false),
+                mio0BlockCount = r.optInt("mio0BlockCount", 0),
+                mio0SampleOffsets = offsets,
+                scannedObjectCount = r.optInt("scannedObjectCount", 0),
+                scannedWarpCount = r.optInt("scannedWarpCount", 0),
+                estimatedTotalBytes = r.optLong("estimatedTotalBytes", 0L),
+                maxPartBytes = r.optLong("maxPartBytes", MAX_MOD_PART_BYTES),
+                splitParts = decodeSplitParts(r.optJSONArray("splitParts")),
+                asmWarnings = warns,
+                compactHdApplied = r.optBoolean("compactHdApplied", true),
+                keepSharpEnabled = r.optBoolean("keepSharpEnabled", true)
+            )
+        }
+        return ModPackDocument(
+            displayName = o.optString("displayName", "Custom CoopDX Mod"),
+            description = o.optString("description", "Built in CoopForge Mod Maker."),
+            author = o.optString("author", "Modder"),
+            version = o.optString("version", "1.0.0"),
+            deluxeOnly = o.optBoolean("deluxeOnly", true),
+            templateId = o.optString("templateId", "blank"),
+            files = files,
+            attachedLevels = levels,
+            attachedActors = actors,
+            attachedLevelNames = levelNames,
+            attachedActorNames = actorNames,
+            romPortReport = report,
+            splitParts = decodeSplitParts(o.optJSONArray("splitParts"))
         )
     }
 }

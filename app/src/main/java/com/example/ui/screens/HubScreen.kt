@@ -104,6 +104,8 @@ fun HubScreen(
     onOpenApkGuide: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGemini: () -> Unit,
+    onOpenModMaker: () -> Unit = {},
+    onOpenRomPorter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val filtered = remember(projects, activeFilter) {
@@ -217,6 +219,29 @@ fun HubScreen(
                         Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Vanilla", maxLines = 1)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenModMaker,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("hub_modmaker_button")
+                    ) {
+                        Text("Mod Maker", maxLines = 1, color = StudioCyan)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRomPorter,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("hub_romporter_button")
+                    ) {
+                        Text(".z64 Port", maxLines = 1, color = StudioAmber)
                     }
                 }
             }
@@ -379,6 +404,30 @@ fun HubScreen(
                         Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Vanilla", maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenModMaker,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("hub_modmaker_button")
+                    ) {
+                        Text("Mod Maker", maxLines = 1, color = StudioCyan)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRomPorter,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
+                        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("hub_romporter_button")
+                    ) {
+                        Text(".z64 Port", maxLines = 1, color = StudioAmber)
                     }
                 }
             }
@@ -649,6 +698,15 @@ private fun projectSummary(project: StudioProject): String = remember(project) {
             val a = project.actor
             val cs = a?.charSelect
             "${cs?.baseChar?.label ?: "Mario"} · ${a?.animations?.size ?: 0} anims · ${a?.voicePack?.slots?.count { it.enabled } ?: 0} SFX"
+        }
+        ProjectType.MOD_PACK -> {
+            val m = project.modPack
+            "${m?.files?.size ?: 0} files · ${if (project.actor != null) "Model" else "Scripts"}"
+        }
+        ProjectType.ROM_PORT -> {
+            val r = project.modPack?.romPortReport
+            val parts = r?.splitParts?.size ?: 1
+            "${r?.region ?: "ROM"} · $parts part(s)"
         }
     }
 }

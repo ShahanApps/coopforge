@@ -297,6 +297,7 @@ object Sm64Codecs {
             "main.lua" to generateCharSelectMainLua(project),
             "textures/README_icon.txt" to "Add a 32x32 or 64x64 RGBA PNG named ${project.actor?.charSelect?.iconFileName ?: "${project.symbolName}_icon.png"} here."
         )
+        ProjectType.MOD_PACK, ProjectType.ROM_PORT -> ModPackCodec.collectTextEntries(project, compactHd)
     }
 
     private fun buildOptionalActorExtras(project: StudioProject, compactHd: Boolean): Map<String, String> {
