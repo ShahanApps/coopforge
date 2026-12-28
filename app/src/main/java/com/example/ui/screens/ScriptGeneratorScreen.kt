@@ -150,7 +150,7 @@ fun ScriptGeneratorScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "Standalone sm64coopdx scripts — export .lua, preview, or send to a mod",
+                        "Grounded in official sm64coopdx Lua docs — export .lua, preview, or send to a mod",
                         style = MaterialTheme.typography.labelSmall,
                         color = StudioTextSecondary,
                         maxLines = 1,
@@ -392,7 +392,8 @@ private fun ScriptConfigPane(
                 LuaScriptPreset.CHAT_COMMAND,
                 LuaScriptPreset.PHYSICS_TWEAK,
                 LuaScriptPreset.LEVEL_WARP,
-                LuaScriptPreset.SYNC_RULE
+                LuaScriptPreset.SYNC_RULE,
+                LuaScriptPreset.PACKET_EVENT
             )
         ) {
             OutlinedTextField(
@@ -404,8 +405,8 @@ private fun ScriptConfigPane(
             )
         }
 
-        // Hooks checklist
-        Text("Include sm64coopdx Hooks", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+        // Hooks checklist with official callback signatures
+        Text("Official sm64coopdx Hooks", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AVAILABLE_COOP_HOOKS.forEach { hook ->
                 val checked = hook.id in config.selectedHooks
@@ -422,6 +423,18 @@ private fun ScriptConfigPane(
                     )
                 )
             }
+        }
+        val activeHookSignatures = remember(config.selectedHooks) {
+            AVAILABLE_COOP_HOOKS.filter { it.id in config.selectedHooks }.joinToString(" · ") { "${it.shortLabel} ${it.signature}" }
+        }
+        if (activeHookSignatures.isNotBlank()) {
+            Text(
+                activeHookSignatures,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = StudioCyan.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         // Toggles

@@ -231,17 +231,19 @@ end)
                 attachedLevel = baseLevel
                 val mainLua = """-- name: $cleanName
 -- description: Custom moveset & gameplay script built in CoopForge.
--- deluxe: true
+-- category: moveset
+-- incompatible: moveset
 
 local ACT_${symUpper}_DASH = allocate_mario_action(ACT_GROUP_AIRBORNE | ACT_FLAG_AIR)
 
 local function act_${sym}_dash(m)
     if m.actionTimer == 0 then
-        m.forwardVel = 52.0
+        mario_set_forward_vel(m, 52.0)
         m.vel.y = 18.0
+        set_mario_animation(m, MARIO_ANIM_FORWARD_FLIP)
         play_character_sound(m, CHAR_SOUND_HOOHOO)
     end
-    common_air_action_step(m, ACT_FREEFALL_LAND, CHAR_ANIM_GENERAL_FALL, AIR_STEP_NONE)
+    common_air_action_step(m, ACT_FREEFALL_LAND, MARIO_ANIM_GENERAL_FALL, AIR_STEP_CHECK_LEDGE_GRAB)
     m.actionTimer = m.actionTimer + 1
     if m.actionTimer > 16 then
         return set_mario_action(m, ACT_FREEFALL, 0)
@@ -258,7 +260,7 @@ hook_event(HOOK_MARIO_UPDATE, function(m)
     end
 end)
 
-hook_chat_command("$sym", "Show $cleanName info", function()
+hook_chat_command("$sym", "Show $cleanName info", function(msg)
     djui_chat_message_create("$cleanName active! Press X to dash.")
     return true
 end)

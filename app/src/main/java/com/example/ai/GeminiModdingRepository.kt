@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.codec.Sm64CoopDxLuaDocs
 import com.example.data.AnimationClip
 import com.example.data.GeoNode
 import com.example.data.Keyframe
@@ -77,8 +78,9 @@ class GeminiModdingRepository {
         text(
             "You are an expert sm64coopdx modding engineer. Keep responses concise, accurate, " +
                 "and focused on Super Mario 64 level scripts, geo layouts, skeletal animations, " +
-                "Character Select ([CS]) Lua APIs (_G.charSelect.character_add, VOICETABLE), and " +
-                "N64 Fast64 conventions."
+                "Character Select ([CS]) Lua APIs (_G.charSelect.character_add, VOICETABLE), " +
+                "N64 Fast64 conventions, and the official sm64coopdx Lua API below.\n" +
+                Sm64CoopDxLuaDocs.GEMINI_SYSTEM_REFERENCE
         )
     }
 
@@ -183,7 +185,7 @@ class GeminiModdingRepository {
                 listOf("CHAR_SOUND_HOOHOO", "CHAR_SOUND_YAHOO", "CHAR_SOUND_PUNCH_HOO", "CHAR_SOUND_PUNCH_YAH", "CHAR_SOUND_WAH2", "CHAR_SOUND_OKEY_DOKEY")
             ),
             "luaCode" to Schema.string(
-                description = "Complete sm64coopdx Lua script using allocate_mario_action, hook_mario_action, and hook_event(HOOK_MARIO_UPDATE, ...)"
+                description = "Complete sm64coopdx Lua script using allocate_mario_action, hook_mario_action, mario_set_forward_vel, set_mario_animation(m, MARIO_ANIM_*), common_air_action_step(..., AIR_STEP_CHECK_LEDGE_GRAB), and hook_event(HOOK_MARIO_UPDATE, ...)"
             )
         )
     )
@@ -385,7 +387,12 @@ class GeminiModdingRepository {
         val rawJson = runWithFallback(primaryMoveset, fallbackMoveset) { model ->
             val prompt = "Write a custom sm64coopdx Lua moveset action for character '$modSym' matching: \"$description\". " +
                 "Available animation clip names: [$animHint]. " +
-                "Use allocate_mario_action, hook_mario_action, play_character_sound, and hook_event(HOOK_MARIO_UPDATE, ...). " +
+                "Follow official sm64coopdx API strictly: allocate_mario_action(ACT_GROUP_* | ACT_FLAG_*), " +
+                "hook_mario_action, mario_set_forward_vel(m, speed), set_mario_animation(m, MARIO_ANIM_*), " +
+                "common_air_action_step(m, landAction, MARIO_ANIM_*, AIR_STEP_CHECK_LEDGE_GRAB), " +
+                "play_character_sound(m, CHAR_SOUND_*), and hook_event(HOOK_MARIO_UPDATE, function(m) ... end) " +
+                "guarded with `if m.playerIndex ~= 0 then return end`. " +
+                "Include main.lua headers (-- name:, -- description:, -- category: moveset, -- incompatible: moveset). " +
                 "Keep velocities sensible (forwardVel 0..90, upwardVel -80..80) and Lua syntax strictly balanced with 'end'."
             val sb = StringBuilder()
             model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
@@ -408,9 +415,15 @@ class GeminiModdingRepository {
     suspend fun generateLuaScript(description: String, modSym: String, existingFiles: List<String>): GeneratedLuaScriptPatch {
         val fileHint = if (existingFiles.isEmpty()) "none" else existingFiles.take(8).joinToString(", ")
         val rawJson = runWithFallback(primaryLuaScript, fallbackLuaScript) { model ->
-            val prompt = "Create a beginner-friendly sm64coopdx Lua script for mod '$modSym' matching: \"$description\". " +
-                "Existing mod files: [$fileHint]. Use valid sm64coopdx APIs (hook_event, hook_chat_command, djui_chat_message_create, " +
-                "djui_hud_print_text, allocate_mario_action). Ensure every function/if/for has a matching 'end'."
+            val prompt = "Create a beginner-friendly, doc-accurate sm64coopdx Lua script for mod '$modSym' matching: \"$description\". " +
+                "Existing mod files: [$fileHint]. " +
+                "Include valid main.lua header tags (-- name:, -- description:, -- category:, optional -- incompatible: / -- pausable:). " +
+                "Use ONLY real sm64coopdx APIs from the official reference: exact hook callback params " +
+                "(e.g. HOOK_ON_INTERACT(m, o, interactType, interactValue), HOOK_ON_LEVEL_INIT(type, levelNum, areaIdx, nodeId, arg), " +
+                "HOOK_ALLOW_INTERACT(m, o, interactType)->bool, HOOK_ON_CHAT_MESSAGE(m, message)->bool), " +
+                "gPlayerSyncTable[m.playerIndex] for per-player state, gGlobalSyncTable for shared state, " +
+                "mario_set_forward_vel, MARIO_ANIM_*, mod_storage_*, hook_mod_menu_*, network_send/HOOK_ON_PACKET_RECEIVE, " +
+                "and djui_hud_set_resolution(RESOLUTION_N64). Ensure every function/if/for/while has a matching 'end'."
             val sb = StringBuilder()
             model.generateContentStream(prompt).collect { sb.append(it.text.orEmpty()) }
             sb.toString()

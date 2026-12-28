@@ -987,14 +987,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun generateStandaloneLuaWithGemini(config: LuaScriptConfig) {
         if (!settings.value.geminiEnabled || config.description.isBlank()) return
         val sym = sanitizeSymbolName(config.scriptName, "custom_script")
-        val hooksHint = config.selectedHooks.joinToString(", ").ifBlank { "HOOK_ON_MODS_LOADED" }
+        val hooksHint = com.example.codec.Sm64CoopDxLuaDocs
+            .buildHookSignatureHint(config.selectedHooks)
+            .ifBlank { "HOOK_ON_MODS_LOADED: function()" }
         val prompt = buildString {
             append(config.description.trim())
-            append("\nPreset: ${config.preset.label}. Script name: ${config.scriptName}.")
+            append("\nPreset: ${config.preset.label} (category: ${config.preset.category}, pausable: ${config.preset.pausable}")
+            config.preset.incompatibleTag?.let { append(", incompatible: $it") }
+            append("). Script name: ${config.scriptName}.")
             if (config.chatCommand.isNotBlank()) append(" Chat command: /${config.chatCommand}.")
             append(" Trigger button: ${config.triggerButton}.")
-            append(" Hooks to include: $hooksHint.")
-            append(" Sync across players: ${config.syncAcrossPlayers}.")
+            append(" Exact hook signatures to use: $hooksHint.")
+            append(" Sync across players: ${config.syncAcrossPlayers} (use gPlayerSyncTable[m.playerIndex] for per-player data, gGlobalSyncTable for shared state).")
         }
         viewModelScope.launch {
             _scriptGeminiLoading.value = true
