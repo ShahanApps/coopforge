@@ -3,9 +3,12 @@ package com.example.codec
 import android.graphics.Color
 import com.example.data.LevelDocument
 import com.example.data.NoSmoothZone
+import com.example.data.PlatformShape
+import com.example.data.SurfaceType
 import com.example.data.TerrainPlatform
 import com.example.data.TextureAsset
 import com.example.data.TextureNoSmoothRect
+import com.example.data.UpscaleStyle
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -32,6 +35,8 @@ data class LevelUpscaleResult(
     val enhancedSurfaces: Int,
     val smoothedPlatforms: Int,
     val protectedPlatforms: Int,
+    val addedTrimCount: Int,
+    val style: UpscaleStyle,
     val protectedZoneNames: List<String>
 )
 
@@ -255,7 +260,9 @@ object AssetUpscaler {
         level: LevelDocument,
         scaleFactor: Int = 2,
         enhanceStrength: Float = 0.7f,
-        smoothStrength: Float = 0.6f
+        smoothStrength: Float = 0.6f,
+        style: UpscaleStyle = UpscaleStyle.STANDARD,
+        addMidPolyTrim: Boolean = style != UpscaleStyle.STANDARD
     ): LevelUpscaleResult {
         val enhanceAmt = enhanceStrength.coerceIn(0f, 1f)
         val smoothAmt = smoothStrength.coerceIn(0f, 1f)
@@ -265,13 +272,20 @@ object AssetUpscaler {
         var smoothedCount = 0
         var protectedCount = 0
         var enhancedSurfaces = 0
+        val extraTrimPlatforms = mutableListOf<TerrainPlatform>()
+        val existingTrimNames = level.platforms.map { it.name }.toSet()
 
         val updatedPlatforms = level.platforms.map { p ->
-            // Stage 1: Enhance surface color clarity (mild contrast/saturation lift)
+            // Stage 1: Enhance surface color clarity (+ Render96 1996 SGI diorama / Yosi Cap stage grading)
             val texProtected = activeTexZones.any { platformOverlapsZone(p, it) }
             val enhancedColor = if (!texProtected && enhanceAmt > 0.01f) {
                 enhancedSurfaces++
-                enhanceArgb(p.colorArgb, enhanceAmt * 0.18f)
+                val baseBoosted = enhanceArgb(p.colorArgb, enhanceAmt * if (style == UpscaleStyle.STANDARD) 0.18f else 0.28f)
+                if (style == UpscaleStyle.STANDARD) {
+                    baseBoosted
+                } else {
+                    applyRender96SgiGrade(baseBoosted, p.surface, style, enhanceAmt)
+                }
             } else {
                 p.colorArgb
             }
@@ -282,7 +296,6 @@ object AssetUpscaler {
                 if (geomProtected) protectedCount++
                 p.copy(colorArgb = enhancedColor, smoothed = false)
             } else {
-                // Find nearby unprotected platforms for gentle stepped-edge height harmonization
                 val neighbor = level.platforms.firstOrNull { other ->
                     other.id != p.id &&
                         !activeGeomZones.any { platformOverlapsZone(other, it) } &&
@@ -295,6 +308,34 @@ object AssetUpscaler {
                 } else {
                     p.y
                 }
+
+                // Render96 mid-poly bevel/pedestal trim on large hero platforms (capped for clean poly budget)
+                val isTrimCandidate = addMidPolyTrim &&
+                    style != UpscaleStyle.STANDARD &&
+                    !p.name.startsWith("R96 ") &&
+                    p.shape == PlatformShape.BOX &&
+                    p.surface != SurfaceType.WATER &&
+                    p.surface != SurfaceType.DEATH_PLANE &&
+                    p.width >= 300f && p.depth >= 300f &&
+                    extraTrimPlatforms.size < 10
+                val trimName = "R96 Bevel · ${p.name}"
+                if (isTrimCandidate && trimName !in existingTrimNames) {
+                    val trimColor = applyRender96TrimTone(enhancedColor, style)
+                    extraTrimPlatforms += TerrainPlatform(
+                        name = trimName,
+                        x = p.x,
+                        y = newY - p.height * 0.35f,
+                        z = p.z,
+                        width = p.width + 44f,
+                        height = (p.height * 0.65f).coerceAtLeast(32f),
+                        depth = p.depth + 44f,
+                        surface = p.surface,
+                        colorArgb = trimColor,
+                        smoothed = true,
+                        shape = PlatformShape.BOX
+                    )
+                }
+
                 smoothedCount++
                 p.copy(
                     y = newY,
@@ -304,19 +345,88 @@ object AssetUpscaler {
             }
         }
 
+        val finalSkybox = if (style != UpscaleStyle.STANDARD && style.skyboxId.isNotBlank()) {
+            style.skyboxId
+        } else {
+            level.skyboxId
+        }
+        val finalAmbient = if (style != UpscaleStyle.STANDARD && style.ambientArgb != 0L) {
+            style.ambientArgb
+        } else {
+            level.ambientColorArgb
+        }
+
         val updatedLevel = level.copy(
-            platforms = updatedPlatforms,
+            skyboxId = finalSkybox,
+            ambientColorArgb = finalAmbient,
+            platforms = updatedPlatforms + extraTrimPlatforms,
             upscaleFactor = scaleFactor.coerceIn(1, 4),
             textureEnhanceStrength = enhanceAmt,
-            edgeSmoothStrength = smoothAmt
+            edgeSmoothStrength = smoothAmt,
+            upscaleStyleId = style.id
         )
         return LevelUpscaleResult(
             level = updatedLevel,
             enhancedSurfaces = enhancedSurfaces,
             smoothedPlatforms = smoothedCount,
             protectedPlatforms = protectedCount,
+            addedTrimCount = extraTrimPlatforms.size,
+            style = style,
             protectedZoneNames = level.noSmoothZones.filter { it.enabled }.map { it.name }
         )
+    }
+
+    private fun applyRender96SgiGrade(
+        argb: Long,
+        surface: SurfaceType,
+        style: UpscaleStyle,
+        strength: Float
+    ): Long {
+        val targetHex: Long = when (style) {
+            UpscaleStyle.RENDER96_FIRST_LEVELS -> when (surface) {
+                SurfaceType.GRASS -> 0xFF2EB85CL
+                SurfaceType.SAND -> 0xFFF0C44DL
+                SurfaceType.WATER -> 0xFF0EA5E9L
+                SurfaceType.SLIPPERY -> 0xFF7DD3FCL
+                SurfaceType.BURNING -> 0xFFFB923CL
+                SurfaceType.DEATH_PLANE -> 0xFFEF4444L
+                SurfaceType.DEFAULT -> 0xFFA8A29EL
+            }
+            UpscaleStyle.RENDER96_YOSI_WING_CAP -> when (surface) {
+                SurfaceType.GRASS -> 0xFF65A30DL
+                SurfaceType.WATER -> 0xFF38BDF8L
+                else -> 0xFFF5C451L
+            }
+            UpscaleStyle.RENDER96_YOSI_METAL_CAP -> when (surface) {
+                SurfaceType.WATER -> 0xFF2DD4BFL
+                SurfaceType.GRASS -> 0xFF10B981L
+                else -> 0xFF64748BL
+            }
+            UpscaleStyle.RENDER96_YOSI_VANISH_CAP -> when (surface) {
+                SurfaceType.WATER -> 0xFF60A5FAL
+                SurfaceType.GRASS -> 0xFF34D399L
+                else -> 0xFF818CF8L
+            }
+            UpscaleStyle.STANDARD -> argb
+        }
+        val mix = (0.34f + strength * 0.34f).coerceIn(0.2f, 0.7f)
+        val c1 = argb.toInt()
+        val c2 = targetHex.toInt()
+        val a = Color.alpha(c1)
+        val r = (Color.red(c1) * (1f - mix) + Color.red(c2) * mix).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(c1) * (1f - mix) + Color.green(c2) * mix).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) * (1f - mix) + Color.blue(c2) * mix).roundToInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b).toLong() and 0xFFFFFFFFL
+    }
+
+    private fun applyRender96TrimTone(argb: Long, style: UpscaleStyle): Long {
+        val c = argb.toInt()
+        val a = Color.alpha(c)
+        val tint = style.ambientArgb.toInt()
+        val r = (Color.red(c) * 0.65f + Color.red(tint) * 0.20f).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(c) * 0.65f + Color.green(tint) * 0.20f).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(c) * 0.65f + Color.blue(tint) * 0.20f).roundToInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b).toLong() and 0xFFFFFFFFL
     }
 
     private fun enhanceArgb(argb: Long, boost: Float): Long {

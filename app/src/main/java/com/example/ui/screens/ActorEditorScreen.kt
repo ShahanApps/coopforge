@@ -48,6 +48,7 @@ import com.example.data.ActorDocument
 import com.example.data.AnimationClip
 import com.example.data.CharSelectConfig
 import com.example.data.DrawLayer
+import com.example.data.EditorSkillLevel
 import com.example.data.GeoNode
 import com.example.data.GeoNodeType
 import com.example.data.Keyframe
@@ -87,6 +88,8 @@ fun ActorEditorScreen(
     showGrid: Boolean,
     showAxes: Boolean,
     isExpanded: Boolean,
+    skillLevel: EditorSkillLevel = EditorSkillLevel.BEGINNER,
+    onChangeSkillLevel: (EditorSkillLevel) -> Unit = {},
     onSelectNode: (String?) -> Unit,
     onAddNode: (GeoNode) -> Unit,
     onUpdateNode: (GeoNode) -> Unit,
@@ -123,6 +126,111 @@ fun ActorEditorScreen(
 ) {
     val actor = project.actor ?: ActorDocument()
     val activeClip = actor.animations.firstOrNull { it.id == actor.activeAnimId } ?: actor.animations.firstOrNull()
+
+    if (skillLevel == EditorSkillLevel.BEGINNER) {
+        BeginnerMb64ActorWorkspace(
+            project = project,
+            actor = actor,
+            activeClip = activeClip,
+            selectedNodeId = selectedNodeId,
+            currentFrame = currentFrame,
+            isPlaying = isPlaying,
+            playbackSpeed = playbackSpeed,
+            showOnionSkin = showOnionSkin,
+            hasCopiedPose = hasCopiedPose,
+            showGrid = showGrid,
+            showAxes = showAxes,
+            isExpanded = isExpanded,
+            onSelectNode = onSelectNode,
+            onAddNode = onAddNode,
+            onUpdateNode = onUpdateNode,
+            onDeleteNode = onDeleteNode,
+            onSelectClip = onSelectClip,
+            onAddPresetClip = onAddPresetClip,
+            onScrub = onScrub,
+            onTogglePlay = onTogglePlay,
+            onSpeedChange = onSpeedChange,
+            onToggleOnion = onToggleOnion,
+            onSetKeyframe = onSetKeyframe,
+            onDeleteKeyframe = onDeleteKeyframe,
+            onCopyPose = onCopyPose,
+            onPastePose = onPastePose,
+            onMirrorPose = onMirrorPose,
+            onUpdateClip = onUpdateClip,
+            onApplyVoicePreset = onApplyVoicePreset,
+            onUpdateVoiceSlot = onUpdateVoiceSlot,
+            onPreviewVoice = onPreviewVoice,
+            onImportVoiceAudio = onImportVoiceAudio,
+            onUpdateCharSelect = onUpdateCharSelect,
+            onExportCsMod = onExportCsMod,
+            geminiEnabled = geminiEnabled,
+            onAddTexture = onAddTexture,
+            onUpdateTexture = onUpdateTexture,
+            onDeleteTexture = onDeleteTexture,
+            onRunTextureScript = onRunTextureScript,
+            onAskGeminiTexture = onAskGeminiTexture,
+            onAddMoveset = onAddMoveset,
+            onUpdateMoveset = onUpdateMoveset,
+            onDeleteMoveset = onDeleteMoveset,
+            onAskGeminiMoveset = onAskGeminiMoveset,
+            onSwitchToAdvanced = { onChangeSkillLevel(EditorSkillLevel.ADVANCED) },
+            modifier = modifier
+        )
+        return
+    }
+
+    if (skillLevel == EditorSkillLevel.ADVANCED) {
+        AdvancedBlenderActorWorkspace(
+            project = project,
+            actor = actor,
+            activeClip = activeClip,
+            selectedNodeId = selectedNodeId,
+            currentFrame = currentFrame,
+            isPlaying = isPlaying,
+            playbackSpeed = playbackSpeed,
+            showOnionSkin = showOnionSkin,
+            hasCopiedPose = hasCopiedPose,
+            showGrid = showGrid,
+            showAxes = showAxes,
+            isExpanded = isExpanded,
+            onSelectNode = onSelectNode,
+            onAddNode = onAddNode,
+            onUpdateNode = onUpdateNode,
+            onDeleteNode = onDeleteNode,
+            onSelectClip = onSelectClip,
+            onAddPresetClip = onAddPresetClip,
+            onScrub = onScrub,
+            onTogglePlay = onTogglePlay,
+            onSpeedChange = onSpeedChange,
+            onToggleOnion = onToggleOnion,
+            onSetKeyframe = onSetKeyframe,
+            onDeleteKeyframe = onDeleteKeyframe,
+            onCopyPose = onCopyPose,
+            onPastePose = onPastePose,
+            onMirrorPose = onMirrorPose,
+            onUpdateClip = onUpdateClip,
+            onApplyVoicePreset = onApplyVoicePreset,
+            onUpdateVoiceSlot = onUpdateVoiceSlot,
+            onPreviewVoice = onPreviewVoice,
+            onImportVoiceAudio = onImportVoiceAudio,
+            onUpdateCharSelect = onUpdateCharSelect,
+            onExportCsMod = onExportCsMod,
+            geminiEnabled = geminiEnabled,
+            onAddTexture = onAddTexture,
+            onUpdateTexture = onUpdateTexture,
+            onDeleteTexture = onDeleteTexture,
+            onRunTextureScript = onRunTextureScript,
+            onAskGeminiTexture = onAskGeminiTexture,
+            onAddMoveset = onAddMoveset,
+            onUpdateMoveset = onUpdateMoveset,
+            onDeleteMoveset = onDeleteMoveset,
+            onAskGeminiMoveset = onAskGeminiMoveset,
+            onSwitchToBeginner = { onChangeSkillLevel(EditorSkillLevel.BEGINNER) },
+            modifier = modifier
+        )
+        return
+    }
+
     val initialTab = when (project.type) {
         ProjectType.ANIMATION -> 1
         ProjectType.VOICE_PACK -> 3

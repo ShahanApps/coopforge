@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,30 +22,34 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,11 +67,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.codec.AssetUpscaler
+import com.example.codec.ScannedLevelCandidate
 import com.example.data.LevelDocument
 import com.example.data.NoSmoothZone
-import com.example.data.VanillaCategory
-import com.example.data.VanillaLevelPreset
-import com.example.data.VanillaLevelPresets
+import com.example.data.StudioProject
+import com.example.data.UpscaleStyle
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCard
@@ -81,36 +84,36 @@ import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 
 @Composable
-fun VanillaLevelsDialog(
+fun LevelGroupImportDialog(
+    candidates: List<ScannedLevelCandidate>,
+    isScanning: Boolean,
+    errorMessage: String?,
     isHorizontal: Boolean = true,
     onDismiss: () -> Unit,
-    onImportPreset: (VanillaLevelPreset) -> Unit,
+    onPickFolder: () -> Unit,
+    onImportSelected: (List<StudioProject>) -> Unit,
     onOpenCSourceImport: (() -> Unit)? = null
 ) {
-    var selected by remember { mutableStateOf(VanillaLevelPresets.all.first()) }
-    var activeCategory by remember { mutableStateOf<VanillaCategory?>(null) }
-    var query by remember { mutableStateOf("") }
+    var selectedFolders by remember(candidates) {
+        mutableStateOf(candidates.map { it.folderName }.toSet())
+    }
 
-    val filtered = remember(activeCategory, query) {
-        VanillaLevelPresets.all.filter { p ->
-            val catOk = activeCategory == null || p.category == activeCategory
-            val q = query.trim().lowercase()
-            val qOk = q.isEmpty() ||
-                p.name.lowercase().contains(q) ||
-                p.courseCode.lowercase().contains(q) ||
-                p.levelId.lowercase().contains(q)
-            catOk && qOk
-        }
+    LaunchedEffect(candidates) {
+        selectedFolders = candidates.map { it.folderName }.toSet()
+    }
+
+    val chosenProjects = remember(candidates, selectedFolders) {
+        candidates.filter { it.folderName in selectedFolders }.map { it.project }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isHorizontal) 0.92f else 0.95f)
-                .heightIn(max = if (isHorizontal) 372.dp else 640.dp)
+                .fillMaxWidth(if (isHorizontal) 0.90f else 0.95f)
+                .heightIn(max = if (isHorizontal) 380.dp else 640.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(StudioSlate)
-                .border(1.dp, StudioCyan.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                .border(1.dp, StudioCyan.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -124,76 +127,135 @@ fun VanillaLevelsDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan)
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = StudioCyan)
                     Column {
-                        Text("All Vanilla SM64 Levels (${VanillaLevelPresets.all.size})", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary, maxLines = 1)
                         Text(
-                            "Stylized layout reconstructions — paste decomp C for exact ROM meshes",
+                            "Import Level Group (C-Source Folders)",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = StudioTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "Pick a folder with subfolders per level (e.g. levels/bob/*.c, levels/wf/*.c)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = StudioAmber,
+                            color = StudioTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-                if (isHorizontal) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Search course...") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        singleLine = true,
-                        modifier = Modifier.width(200.dp).testTag("vanilla_search_input")
-                    )
-                    Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = StudioTextSecondary)
                 }
             }
 
-            if (!isHorizontal) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search course (e.g. Rainbow, C15, Bowser)...") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("vanilla_search_input")
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onPickFolder,
+                    enabled = !isScanning,
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
+                    modifier = Modifier.height(48.dp).testTag("pick_level_group_folder_button")
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (candidates.isEmpty()) "Choose Level Pack Folder" else "Change Folder", maxLines = 1)
+                }
+                if (candidates.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            selectedFolders = if (selectedFolders.size == candidates.size) {
+                                emptySet()
+                            } else {
+                                candidates.map { it.folderName }.toSet()
+                            }
+                        },
+                        modifier = Modifier.height(48.dp).testTag("level_group_toggle_all_button")
+                    ) {
+                        Text(if (selectedFolders.size == candidates.size) "Clear" else "Select All", maxLines = 1)
+                    }
+                }
+                if (onOpenCSourceImport != null) {
+                    OutlinedButton(
+                        onClick = onOpenCSourceImport,
+                        modifier = Modifier.height(48.dp).testTag("level_group_paste_c_button")
+                    ) {
+                        Text("Paste Single C", maxLines = 1)
+                    }
+                }
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    FilterChip(
-                        selected = activeCategory == null,
-                        onClick = { activeCategory = null },
-                        label = { Text("All (${VanillaLevelPresets.all.size})") },
-                        modifier = Modifier.testTag("vanilla_cat_all")
-                    )
+            if (isScanning) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(StudioObsidian, RoundedCornerShape(14.dp))
+                        .border(1.dp, StudioBorder, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = StudioCyan, modifier = Modifier.size(32.dp))
+                        Text("Scanning subfolders for SM64 level C/H sources...", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    }
                 }
-                items(VanillaCategory.entries) { cat ->
-                    FilterChip(
-                        selected = activeCategory == cat,
-                        onClick = { activeCategory = if (activeCategory == cat) null else cat },
-                        label = { Text(cat.label) },
-                        modifier = Modifier.testTag("vanilla_cat_${cat.name.lowercase()}")
-                    )
+            } else if (errorMessage != null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(StudioRuby.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                        .border(1.dp, StudioRuby.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = StudioRuby)
                 }
-            }
-
-            if (isHorizontal) {
+            } else if (candidates.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(StudioObsidian, RoundedCornerShape(14.dp))
+                        .border(1.dp, StudioBorder.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = StudioCyan.copy(alpha = 0.75f), modifier = Modifier.size(34.dp))
+                        Text("No folder scanned yet", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                        Text(
+                            "Choose a root folder containing separate level folders (script.c, leveldata.c, collision.inc.c) to batch-import them as base levels.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextSecondary
+                        )
+                    }
+                }
+            } else if (isHorizontal) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.id }) { preset ->
-                        VanillaPresetCard(
-                            preset = preset,
-                            selected = preset.id == selected.id,
-                            onClick = { selected = preset }
+                    items(candidates, key = { it.folderName }) { cand ->
+                        val isSel = cand.folderName in selectedFolders
+                        ScannedLevelCard(
+                            candidate = cand,
+                            selected = isSel,
+                            onToggle = {
+                                selectedFolders = if (isSel) selectedFolders - cand.folderName else selectedFolders + cand.folderName
+                            }
                         )
                     }
                 }
@@ -202,11 +264,14 @@ fun VanillaLevelsDialog(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    items(filtered, key = { it.id }) { preset ->
-                        VanillaPresetCard(
-                            preset = preset,
-                            selected = preset.id == selected.id,
-                            onClick = { selected = preset }
+                    items(candidates, key = { it.folderName }) { cand ->
+                        val isSel = cand.folderName in selectedFolders
+                        ScannedLevelCard(
+                            candidate = cand,
+                            selected = isSel,
+                            onToggle = {
+                                selectedFolders = if (isSel) selectedFolders - cand.folderName else selectedFolders + cand.folderName
+                            }
                         )
                     }
                 }
@@ -218,7 +283,8 @@ fun VanillaLevelsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "${selected.name} · ${selected.levelId} · ${selected.musicSeq}",
+                    if (candidates.isNotEmpty()) "${chosenProjects.size} of ${candidates.size} folder(s) selected"
+                    else "Imports C level geometry, collision, objects & warps",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioAmber,
                     maxLines = 1,
@@ -226,25 +292,17 @@ fun VanillaLevelsDialog(
                     modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onOpenCSourceImport != null) {
-                        OutlinedButton(
-                            onClick = onOpenCSourceImport,
-                            modifier = Modifier.height(48.dp).testTag("vanilla_paste_c_button")
-                        ) {
-                            Text("Paste C", maxLines = 1)
-                        }
-                        Spacer(Modifier.width(6.dp))
-                    }
                     TextButton(onClick = onDismiss) { Text("Cancel") }
                     Spacer(Modifier.width(6.dp))
                     Button(
-                        onClick = { onImportPreset(selected) },
-                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color(0xFF031A29)),
-                        modifier = Modifier.height(48.dp).testTag("confirm_import_vanilla_button")
+                        onClick = { onImportSelected(chosenProjects) },
+                        enabled = chosenProjects.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = Color(0xFF022419)),
+                        modifier = Modifier.height(48.dp).testTag("confirm_import_level_group_button")
                     ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Import Level")
+                        Text("Import ${chosenProjects.size} Level(s)")
                     }
                 }
             }
@@ -253,48 +311,45 @@ fun VanillaLevelsDialog(
 }
 
 @Composable
-private fun VanillaPresetCard(
-    preset: VanillaLevelPreset,
+private fun ScannedLevelCard(
+    candidate: ScannedLevelCandidate,
     selected: Boolean,
-    onClick: () -> Unit
+    onToggle: () -> Unit
 ) {
-    val accent = Color(preset.accentArgb)
-    val previewDoc = remember(preset.id) { preset.builder() }
+    val lvl = candidate.project.level
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) StudioCard else StudioObsidian)
-            .border(1.5.dp, if (selected) accent else StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .border(1.5.dp, if (selected) StudioCyan else StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 10.dp)
-            .testTag("vanilla_preset_${preset.id}"),
+            .testTag("scanned_level_${candidate.folderName}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Surface(
-            color = accent.copy(alpha = 0.2f),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-        ) {
-            Text(
-                preset.courseCode,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = accent,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-            )
-        }
+        Icon(
+            if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+            contentDescription = if (selected) "Selected" else "Not selected",
+            tint = if (selected) StudioCyan else StudioTextSecondary,
+            modifier = Modifier.size(20.dp)
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(preset.name, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${previewDoc.platforms.size} blocks · ${previewDoc.objects.size} objs · ${previewDoc.noSmoothZones.size} sharp zone(s)",
+                candidate.folderName,
+                style = MaterialTheme.typography.titleSmall,
+                color = StudioTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${candidate.fileCount} .c/.h · ${lvl?.platforms?.size ?: 0} plats · ${lvl?.objects?.size ?: 0} objs · ${lvl?.warps?.size ?: 0} warps",
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioTextSecondary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-        }
-        if (selected) {
-            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -308,11 +363,19 @@ fun UpscaleLevelDialog(
     onAddNoSmoothZone: (NoSmoothZone) -> Unit,
     onUpdateNoSmoothZone: (NoSmoothZone) -> Unit,
     onDeleteNoSmoothZone: (String) -> Unit,
-    onRunUpscale: (scaleFactor: Int, enhanceStrength: Float, smoothStrength: Float) -> Unit
+    onRunUpscale: (scaleFactor: Int, enhanceStrength: Float, smoothStrength: Float, style: UpscaleStyle, addMidPolyTrim: Boolean) -> Unit
 ) {
-    var scaleFactor by remember { mutableIntStateOf(2) }
-    var enhanceStrength by remember { mutableFloatStateOf(0.75f) }
-    var smoothStrength by remember { mutableFloatStateOf(0.6f) }
+    var scaleFactor by remember { mutableIntStateOf(level.upscaleFactor.coerceIn(2, 4)) }
+    var enhanceStrength by remember { mutableFloatStateOf(level.textureEnhanceStrength.takeIf { it > 0f } ?: 0.78f) }
+    var smoothStrength by remember { mutableFloatStateOf(level.edgeSmoothStrength.takeIf { it > 0f } ?: 0.65f) }
+    var selectedStyle by remember {
+        mutableStateOf(
+            UpscaleStyle.fromId(level.upscaleStyleId).let { cur ->
+                if (cur == UpscaleStyle.STANDARD) UpscaleStyle.RENDER96_FIRST_LEVELS else cur
+            }
+        )
+    }
+    var addMidPolyTrim by remember { mutableStateOf(selectedStyle != UpscaleStyle.STANDARD) }
 
     val preview = remember(level) { AssetUpscaler.previewLevelUpscale(level) }
     val selPlat = level.platforms.firstOrNull { it.id == selectedPlatformId }
@@ -325,10 +388,57 @@ fun UpscaleLevelDialog(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = StudioAmber)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("2-Stage Level Upscaler", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
-                    Text("Stage 1: Enhance textures · Stage 2: Smooth rough edges", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                    Text("Render96-Style & 2-Stage Upscaler", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
+                    Text("1996 SGI promo diorama palettes, Yosi Update Cap styles & rough-edge smoothing", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
                 }
             }
+
+            Text("Upscale Preset", style = MaterialTheme.typography.labelMedium, color = StudioCyan)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(UpscaleStyle.entries) { style ->
+                    val isSel = selectedStyle == style
+                    val accent = if (style.ambientArgb != 0L) Color(style.ambientArgb) else StudioCyan
+                    FilterChip(
+                        selected = isSel,
+                        onClick = {
+                            selectedStyle = style
+                            addMidPolyTrim = style != UpscaleStyle.STANDARD
+                        },
+                        label = { Text(style.label, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.22f),
+                            selectedLabelColor = accent
+                        ),
+                        modifier = Modifier.testTag("upscale_style_${style.id}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioObsidian, RoundedCornerShape(10.dp))
+                    .border(
+                        1.dp,
+                        (if (selectedStyle.ambientArgb != 0L) Color(selectedStyle.ambientArgb) else StudioBorder).copy(alpha = 0.6f),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(if (selectedStyle.ambientArgb != 0L) Color(selectedStyle.ambientArgb) else StudioCyan)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(selectedStyle.badge, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioAmber)
+                    Text(selectedStyle.summary, style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Scale", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
                 listOf(2, 4).forEach { s ->
@@ -340,15 +450,38 @@ fun UpscaleLevelDialog(
                     )
                 }
             }
+
+            if (selectedStyle != UpscaleStyle.STANDARD) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(StudioObsidian, RoundedCornerShape(10.dp))
+                        .border(1.dp, StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Mid-Poly SGI Bevel Trim", style = MaterialTheme.typography.labelMedium, color = StudioTextPrimary)
+                        Text("Adds stepped Render96 pedestal rims beneath large platforms", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                    }
+                    Switch(
+                        checked = addMidPolyTrim,
+                        onCheckedChange = { addMidPolyTrim = it },
+                        modifier = Modifier.testTag("upscale_midpoly_trim_switch")
+                    )
+                }
+            }
+
             PrecisionSlider(
-                label = "Stage 1 · Enhance",
+                label = "Stage 1 · Texture / SGI Grade",
                 value = enhanceStrength,
                 range = 0f..1f,
                 readout = "${(enhanceStrength * 100).toInt()}%",
                 accent = StudioCyan
             ) { enhanceStrength = it }
             PrecisionSlider(
-                label = "Stage 2 · Smooth",
+                label = "Stage 2 · Smooth Edges",
                 value = smoothStrength,
                 range = 0f..1f,
                 readout = "${(smoothStrength * 100).toInt()}%",
@@ -424,7 +557,7 @@ fun UpscaleLevelDialog(
                         .padding(12.dp)
                 ) {
                     Text(
-                        "No Don't Smoothen ranges yet — Stage 2 will smooth all platforms. Tap Add Range or set ranges inside the Sharp Zones / MB64 Builder tab.",
+                        "No Don't Smoothen ranges yet — Stage 2 will smooth all platforms. Tap Add Range or set ranges inside the Sharp Zones drawer tab.",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioTextSecondary
                     )
@@ -466,8 +599,8 @@ fun UpscaleLevelDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isHorizontal) 0.90f else 0.94f)
-                .heightIn(max = if (isHorizontal) 365.dp else 620.dp)
+                .fillMaxWidth(if (isHorizontal) 0.92f else 0.95f)
+                .heightIn(max = if (isHorizontal) 380.dp else 640.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(StudioSlate)
                 .border(1.dp, StudioAmber.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
@@ -479,24 +612,24 @@ fun UpscaleLevelDialog(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    settingsPane(Modifier.weight(0.5f).fillMaxHeight())
-                    zonesPane(Modifier.weight(0.5f).fillMaxHeight())
+                    settingsPane(Modifier.weight(0.54f).fillMaxHeight())
+                    zonesPane(Modifier.weight(0.46f).fillMaxHeight())
                 }
             } else {
-                settingsPane(Modifier.fillMaxWidth())
-                zonesPane(Modifier.weight(1f, fill = false).fillMaxWidth())
+                settingsPane(Modifier.weight(1f).fillMaxWidth())
+                zonesPane(Modifier.heightIn(max = 220.dp).fillMaxWidth())
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = { onRunUpscale(scaleFactor, enhanceStrength, smoothStrength) },
+                    onClick = { onRunUpscale(scaleFactor, enhanceStrength, smoothStrength, selectedStyle, addMidPolyTrim) },
                     colors = ButtonDefaults.buttonColors(containerColor = StudioAmber, contentColor = Color(0xFF281400)),
                     modifier = Modifier.height(48.dp).testTag("confirm_upscale_level_button")
                 ) {
                     Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Run 2-Stage Upscale")
+                    Text(if (selectedStyle == UpscaleStyle.STANDARD) "Run 2-Stage Upscale" else "Apply ${selectedStyle.badge}")
                 }
             }
         }

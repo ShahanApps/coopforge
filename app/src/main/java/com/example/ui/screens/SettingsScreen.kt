@@ -21,10 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CoopDxBindableAction
 import com.example.data.CoopDxControlsConfig
+import com.example.data.EditorSkillLevel
 import com.example.data.StudioSettings
 import com.example.data.formatKeyCodeLabel
 import com.example.input.GamepadController
@@ -77,6 +80,7 @@ fun SettingsScreen(
     onSetCompactHdPack: (Boolean) -> Unit,
     onSetShowGrid: (Boolean) -> Unit,
     onSetShowAxes: (Boolean) -> Unit,
+    onSetSkillLevel: (EditorSkillLevel) -> Unit = {},
     onSetTouchPadEnabled: (Boolean) -> Unit = {},
     onSetTouchPadScale: (Float) -> Unit = {},
     onSetTouchPadOpacity: (Float) -> Unit = {},
@@ -137,6 +141,13 @@ fun SettingsScreen(
             onSetCameraSensitivity = onSetCameraSensitivity,
             onSetBinding = onSetCoopDxBinding,
             onResetDefaults = onResetCoopDxControls
+        )
+    }
+
+    val skillCard: @Composable () -> Unit = {
+        SkillLevelSettingsCard(
+            current = settings.skillLevel,
+            onSelect = onSetSkillLevel
         )
     }
 
@@ -239,6 +250,7 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    skillCard()
                     geminiCard()
                     exportCard()
                     viewportCard()
@@ -255,15 +267,84 @@ fun SettingsScreen(
             item {
                 Column {
                     Text("Studio Settings", style = MaterialTheme.typography.headlineSmall, color = StudioTextPrimary)
-                    Text("Configure CoopDX preview controls, optional AI, hardware controllers, and export defaults.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                    Text("Configure skill workflow, CoopDX preview controls, optional AI, and export defaults.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                 }
             }
+            item { skillCard() }
             item { coopControlsCard() }
             item { gamepadCard() }
             item { geminiCard() }
             item { exportCard() }
             item { viewportCard() }
             item { apkCard() }
+        }
+    }
+}
+
+@Composable
+private fun SkillLevelSettingsCard(
+    current: EditorSkillLevel,
+    onSelect: (EditorSkillLevel) -> Unit
+) {
+    StudioCardPanel {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(22.dp))
+            Column {
+                Text("Editor Skill & UI Mode", style = MaterialTheme.typography.titleMedium, color = StudioAmber)
+                Text(
+                    "Applies to both Model/Actor and Level Editors",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioTextSecondary
+                )
+            }
+        }
+        EditorSkillLevel.entries.forEach { level ->
+            val selected = current == level
+            val accent = if (level == EditorSkillLevel.BEGINNER) StudioCyan else StudioAmber
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) accent.copy(alpha = 0.14f) else StudioObsidian)
+                    .border(
+                        if (selected) 1.5.dp else 1.dp,
+                        if (selected) accent else StudioBorder.copy(alpha = 0.7f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onSelect(level) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("skill_${level.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(level.label, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                        Surface(
+                            color = accent.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                level.badge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(level.subtitle, style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                }
+                if (selected) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected mode", tint = accent, modifier = Modifier.size(20.dp))
+                }
+            }
         }
     }
 }

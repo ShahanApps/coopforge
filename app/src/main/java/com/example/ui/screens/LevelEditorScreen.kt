@@ -36,10 +36,10 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
@@ -74,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.EditorSkillLevel
 import com.example.data.LevelDocument
 import com.example.data.LevelObject
 import com.example.data.NoSmoothZone
@@ -81,6 +82,7 @@ import com.example.data.PlatformShape
 import com.example.data.StudioProject
 import com.example.data.SurfaceType
 import com.example.data.TerrainPlatform
+import com.example.data.UpscaleStyle
 import com.example.data.WarpNode
 import com.example.render.LevelViewport3D
 import com.example.render.V3
@@ -130,6 +132,8 @@ fun LevelEditorScreen(
     showGrid: Boolean,
     showAxes: Boolean,
     isExpanded: Boolean,
+    skillLevel: EditorSkillLevel = EditorSkillLevel.BEGINNER,
+    onChangeSkillLevel: (EditorSkillLevel) -> Unit = {},
     onSelectObject: (String?) -> Unit,
     onSelectPlatform: (String?) -> Unit,
     onAddObject: (LevelObject) -> Unit,
@@ -143,12 +147,43 @@ fun LevelEditorScreen(
     onAddNoSmoothZone: (NoSmoothZone) -> Unit,
     onUpdateNoSmoothZone: (NoSmoothZone) -> Unit,
     onDeleteNoSmoothZone: (String) -> Unit,
-    onOpenVanillaImport: () -> Unit,
+    onOpenLevelFolderImport: () -> Unit,
     onOpenUpscale: () -> Unit,
     onUpdateLevel: ((LevelDocument) -> LevelDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val level = project.level ?: LevelDocument()
+
+    if (skillLevel == EditorSkillLevel.ADVANCED) {
+        AdvancedBlenderLevelWorkspace(
+            project = project,
+            level = level,
+            selectedObjectId = selectedObjectId,
+            selectedPlatformId = selectedPlatformId,
+            showGrid = showGrid,
+            showAxes = showAxes,
+            isExpanded = isExpanded,
+            onSelectObject = onSelectObject,
+            onSelectPlatform = onSelectPlatform,
+            onAddObject = onAddObject,
+            onUpdateObject = onUpdateObject,
+            onDeleteObject = onDeleteObject,
+            onAddPlatform = onAddPlatform,
+            onUpdatePlatform = onUpdatePlatform,
+            onDeletePlatform = onDeletePlatform,
+            onAddWarp = onAddWarp,
+            onDeleteWarp = onDeleteWarp,
+            onAddNoSmoothZone = onAddNoSmoothZone,
+            onUpdateNoSmoothZone = onUpdateNoSmoothZone,
+            onDeleteNoSmoothZone = onDeleteNoSmoothZone,
+            onOpenLevelFolderImport = onOpenLevelFolderImport,
+            onOpenUpscale = onOpenUpscale,
+            onUpdateLevel = onUpdateLevel,
+            onSwitchToBeginner = { onChangeSkillLevel(EditorSkillLevel.BEGINNER) },
+            modifier = modifier
+        )
+        return
+    }
 
     // MB64 tool modes: 0=Block, 1=Obj, 2=Erase, 3=Sharp, 4=Edit
     var toolMode by remember { mutableIntStateOf(0) }
@@ -382,22 +417,43 @@ fun LevelEditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
+                        color = StudioCyan.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .clickable { onChangeSkillLevel(EditorSkillLevel.ADVANCED) }
+                            .testTag("level_skill_mode_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.height(48.dp).padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                EditorSkillLevel.BEGINNER.badge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = StudioCyan,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Surface(
                         color = StudioCard,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                            .clickable(onClick = onOpenVanillaImport)
-                            .testTag("level_import_vanilla_button")
+                            .clickable(onClick = onOpenLevelFolderImport)
+                            .testTag("level_import_folder_button")
                     ) {
                         Row(
                             modifier = Modifier.height(48.dp).padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.Public, contentDescription = "Import Vanilla Level", tint = StudioCyan, modifier = Modifier.size(16.dp))
-                            if (isExpanded) Text("Vanilla", style = MaterialTheme.typography.labelMedium, color = StudioTextPrimary, maxLines = 1)
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Import Level Pack Folder", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                            if (isExpanded) Text("Levels", style = MaterialTheme.typography.labelMedium, color = StudioTextPrimary, maxLines = 1)
                         }
                     }
+                    val activeUpscaleStyle = UpscaleStyle.fromId(level.upscaleStyleId)
                     Surface(
                         color = StudioAmber,
                         shape = RoundedCornerShape(10.dp),
@@ -411,7 +467,12 @@ fun LevelEditorScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Upscale Level", tint = Color(0xFF281400), modifier = Modifier.size(16.dp))
-                            if (isExpanded) Text("Upscale", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF281400), maxLines = 1)
+                            if (isExpanded) Text(
+                                if (activeUpscaleStyle == UpscaleStyle.STANDARD) "Upscale" else activeUpscaleStyle.badge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = Color(0xFF281400),
+                                maxLines = 1
+                            )
                         }
                     }
                     IconButton(

@@ -6,9 +6,35 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+enum class EditorSkillLevel(
+    val id: String,
+    val label: String,
+    val badge: String,
+    val subtitle: String
+) {
+    BEGINNER(
+        id = "beginner",
+        label = "Beginner (Mario Builder 64)",
+        badge = "MB64",
+        subtitle = "Chunky tool rail, color/shape hotbar & 1-tap stamping for models and levels."
+    ),
+    ADVANCED(
+        id = "advanced",
+        label = "Advanced (Blender + Fast64)",
+        badge = "BLENDER+F64",
+        subtitle = "Outliner hierarchy, G/R/S transform gizmos, N-panel & F3D/Geo macros."
+    );
+
+    companion object {
+        fun fromId(id: String?): EditorSkillLevel =
+            entries.firstOrNull { it.id == id } ?: BEGINNER
+    }
+}
 
 private val Context.studioDataStore by preferencesDataStore(name = "coopforge_prefs")
 
@@ -74,6 +100,7 @@ data class StudioSettings(
     val compactHdPack: Boolean = true,
     val showViewportGrid: Boolean = true,
     val showViewportAxes: Boolean = true,
+    val skillLevel: EditorSkillLevel = EditorSkillLevel.BEGINNER,
     val coopDxControls: CoopDxControlsConfig = CoopDxControlsConfig()
 )
 
@@ -85,6 +112,7 @@ class StudioPreferences(private val context: Context) {
         val COMPACT_HD_PACK = booleanPreferencesKey("compact_hd_pack")
         val SHOW_GRID = booleanPreferencesKey("show_viewport_grid")
         val SHOW_AXES = booleanPreferencesKey("show_viewport_axes")
+        val EDITOR_SKILL_LEVEL = stringPreferencesKey("editor_skill_level")
 
         val TOUCH_PAD_ENABLED = booleanPreferencesKey("coopdx_touch_pad_enabled")
         val TOUCH_PAD_SCALE = floatPreferencesKey("coopdx_touch_pad_scale")
@@ -122,8 +150,13 @@ class StudioPreferences(private val context: Context) {
             compactHdPack = prefs[Keys.COMPACT_HD_PACK] ?: true,
             showViewportGrid = prefs[Keys.SHOW_GRID] ?: true,
             showViewportAxes = prefs[Keys.SHOW_AXES] ?: true,
+            skillLevel = EditorSkillLevel.fromId(prefs[Keys.EDITOR_SKILL_LEVEL]),
             coopDxControls = controls
         )
+    }
+
+    suspend fun setEditorSkillLevel(level: EditorSkillLevel) {
+        context.studioDataStore.edit { it[Keys.EDITOR_SKILL_LEVEL] = level.id }
     }
 
     suspend fun setGeminiEnabled(enabled: Boolean) {

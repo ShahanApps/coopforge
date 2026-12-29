@@ -36,9 +36,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -96,7 +96,7 @@ fun HubScreen(
     onNewProject: () -> Unit,
     onImportFile: () -> Unit,
     onPasteCSource: () -> Unit,
-    onImportVanilla: () -> Unit,
+    onImportLevelFolder: () -> Unit,
     onExportProject: (StudioProject) -> Unit,
     onOpenProject: (StudioProject) -> Unit,
     onDuplicateProject: (StudioProject) -> Unit,
@@ -208,18 +208,18 @@ fun HubScreen(
                         Text("C Source", maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = onImportVanilla,
+                        onClick = onImportLevelFolder,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
                         border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("hub_vanilla_button")
+                            .testTag("hub_import_levels_folder_button")
                     ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Vanilla", maxLines = 1)
+                        Text("Level Pack", maxLines = 1)
                     }
                 }
                 Row(
@@ -404,18 +404,18 @@ fun HubScreen(
                         Text("Import C", maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = onImportVanilla,
+                        onClick = onImportLevelFolder,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioTextPrimary),
                         border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("hub_vanilla_button")
+                            .testTag("hub_import_levels_folder_button")
                     ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Vanilla", maxLines = 1)
+                        Text("Level Pack", maxLines = 1)
                     }
                 }
                 Spacer(Modifier.height(8.dp))

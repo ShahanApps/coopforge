@@ -1,5 +1,8 @@
 package com.example.codec
 
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import com.example.data.ActorDocument
 import com.example.data.GeoNode
 import com.example.data.GeoNodeType
@@ -10,13 +13,21 @@ import com.example.data.ProjectType
 import com.example.data.StudioJson
 import com.example.data.StudioProject
 import com.example.data.StudioTemplates
+import com.example.data.SurfaceType
 import com.example.data.TerrainPlatform
 import com.example.data.WarpNode
+import com.example.data.newId
 import com.example.data.sanitizeSymbolName
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
+
+data class ScannedLevelCandidate(
+    val folderName: String,
+    val fileCount: Int,
+    val project: StudioProject
+)
 
 object Sm64Importer {
     fun importFromBytes(fileName: String, bytes: ByteArray): Result<StudioProject> = runCatching {
@@ -151,12 +162,15 @@ object Sm64Importer {
         // Parse SM64 struct Animation C arrays (values + indices + header)
         val parsedAnims = parseCAnimations(text)
 
-        // Detect Level Script OBJECT / WARP_NODE / COL_VERTEX / COL_TRI macros
-        val objectRegex = Regex("""OBJECT\(\s*([A-Z0-9_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([a-zA-Z0-9_]+)\s*\)""")
+        // Detect Level Script OBJECT / MACRO_OBJECT / WARP_NODE / COL_VERTEX / COL_TRI macros
+        val objectRegex = Regex("""OBJECT(?:_WITH_ACTS)?\(\s*([A-Z0-9_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([a-zA-Z0-9_]+)[^)]*\)""")
+        val macroRegex = Regex("""MACRO_OBJECT(?:_WITH_BEH_PARAM)?\(\s*([a-zA-Z0-9_]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)[^)]*\)""")
         val warpRegex = Regex("""WARP_NODE\(\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Z0-9_]+)\s*\)""")
         val objMatches = objectRegex.findAll(text).toList()
-        val hasLevelMarkers = objMatches.isNotEmpty() || text.contains("INIT_LEVEL") ||
-            text.contains("COL_VERTEX(") || text.contains("LevelScript")
+        val macroMatches = macroRegex.findAll(text).toList()
+        val hasLevelMarkers = objMatches.isNotEmpty() || macroMatches.isNotEmpty() ||
+            text.contains("INIT_LEVEL") || text.contains("COL_VERTEX(") ||
+            text.contains("COL_INIT(") || text.contains("LevelScript")
         if (hasLevelMarkers) {
             val objs = objMatches.mapIndexed { i, m ->
                 val pStr = m.groupValues[8]
@@ -172,6 +186,18 @@ object Sm64Importer {
                     rz = m.groupValues[7].toFloatOrNull() ?: 0f,
                     bhvParams = pVal,
                     behavior = m.groupValues[9]
+                )
+            } + macroMatches.mapIndexed { idx, m ->
+                val preset = m.groupValues[1]
+                val (modelId, bhv) = mapMacroPreset(preset)
+                LevelObject(
+                    name = preset.removePrefix("macro_").replace('_', ' ').take(18).ifBlank { "Macro $idx" },
+                    modelId = modelId,
+                    behavior = bhv,
+                    x = m.groupValues[3].toFloatOrNull() ?: 0f,
+                    y = m.groupValues[4].toFloatOrNull() ?: 0f,
+                    z = m.groupValues[5].toFloatOrNull() ?: 0f,
+                    ry = m.groupValues[2].toFloatOrNull() ?: 0f
                 )
             }
             val warps = warpRegex.findAll(text).map { m ->
@@ -196,22 +222,31 @@ object Sm64Importer {
                 )
             } else com.example.data.Vec3Data(0f, 140f, 0f)
             val musicMatch = Regex("""SET_BACKGROUND_MUSIC\(\s*[^,]+,\s*([A-Z0-9_]+)\s*\)""").find(text)
+            val skyMatch = Regex("""TERRAIN_TYPE\(\s*([A-Z0-9_]+)\s*\)""").find(text)
+            val skyboxId = when (skyMatch?.groupValues?.get(1)) {
+                "TERRAIN_SNOW" -> "BACKGROUND_SNOW_MOUNTAINS"
+                "TERRAIN_SAND" -> "BACKGROUND_DESERT"
+                "TERRAIN_SPOOKY" -> "BACKGROUND_HAUNTED"
+                "TERRAIN_WATER" -> "BACKGROUND_ABOVE_CLOUDS"
+                else -> "BACKGROUND_OCEAN_SKY"
+            }
 
             return StudioProject(
-                name = "$baseName (Imported)",
+                name = baseName,
                 symbolName = sym,
                 type = ProjectType.LEVEL,
-                notes = "Parsed C source: ${platforms.size} platform(s), ${objs.size} object(s), ${warps.size} warp(s).",
+                notes = "C source base: ${platforms.size} platform(s), ${objs.size} object(s), ${warps.size} warp(s).",
                 level = LevelDocument(
                     levelId = "LEVEL_${sym.uppercase()}",
                     areaId = spawnMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1,
                     musicSeq = musicMatch?.groupValues?.get(1) ?: "SEQ_LEVEL_GRASS",
+                    skyboxId = skyboxId,
                     marioSpawn = spawnVec,
                     marioYaw = spawnMatch?.groupValues?.get(2)?.toFloatOrNull() ?: 0f,
                     platforms = platforms.ifEmpty {
                         listOf(TerrainPlatform(name = "Base Floor", width = 1000f, height = 80f, depth = 1000f))
                     },
-                    objects = objs,
+                    objects = objs.take(180),
                     warps = warps.ifEmpty { listOf(WarpNode()) }
                 )
             )
@@ -599,5 +634,160 @@ object Sm64Importer {
                 warps = listOf(WarpNode())
             )
         )
+    }
+
+    private fun mapMacroPreset(preset: String): Pair<String, String> {
+        val p = preset.lowercase()
+        return when {
+            "red_coin" in p -> "MODEL_RED_COIN" to "bhvRedCoin"
+            "blue_coin" in p -> "MODEL_BLUE_COIN" to "bhvBlueCoin"
+            "coin" in p -> "MODEL_YELLOW_COIN" to "bhvYellowCoin"
+            "star" in p -> "MODEL_STAR" to "bhvStar"
+            "goomba" in p -> "MODEL_GOOMBA" to "bhvGoomba"
+            "koopa" in p -> "MODEL_KOOPA_WITH_SHELL" to "bhvKoopa"
+            "bobomb_buddy" in p -> "MODEL_BOBOMB_BUDDY" to "bhvBobombBuddy"
+            "bobomb" in p -> "MODEL_BLACK_BOBOMB" to "bhvBobomb"
+            "boo" in p -> "MODEL_BOO" to "bhvBoo"
+            "thwomp" in p -> "MODEL_THWOMP" to "bhvThwomp"
+            "box" in p -> "MODEL_EXCLAMATION_BOX" to "bhvExclamationBox"
+            "1up" in p -> "MODEL_1UP" to "bhv1Up"
+            "heart" in p -> "MODEL_HEART" to "bhvRecoveryHeart"
+            "sign" in p -> "MODEL_WOODEN_SIGNPOST" to "bhvMessagePanel"
+            else -> "MODEL_YELLOW_COIN" to "bhvYellowCoin"
+        }
+    }
+
+    /**
+     * Scans a root Document Tree folder containing separate subfolders per level's C sources
+     * (e.g. my_levels/bob/{script.c,leveldata.c,areas/1/collision.inc.c}, my_levels/wf/...).
+     * Uses zero-permission SAF DocumentsContract.
+     */
+    fun scanLevelGroupFolder(context: Context, treeUri: Uri): Result<List<ScannedLevelCandidate>> = runCatching {
+        val resolver = context.contentResolver
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+
+        data class DocChild(val id: String, val name: String, val isDir: Boolean)
+
+        fun listChildren(parentDocId: String): List<DocChild> {
+            val childUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val cols = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            val out = mutableListOf<DocChild>()
+            resolver.query(childUri, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: "item"
+                    val mime = c.getString(2) ?: ""
+                    out += DocChild(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR)
+                }
+            }
+            return out
+        }
+
+        fun collectCSourceFiles(docId: String, depth: Int, acc: MutableList<Pair<String, String>>, charBudget: IntArray) {
+            if (depth > 4 || acc.size >= 80 || charBudget[0] <= 0) return
+            listChildren(docId).forEach { child ->
+                if (child.isDir) {
+                    collectCSourceFiles(child.id, depth + 1, acc, charBudget)
+                } else {
+                    val lower = child.name.lowercase()
+                    if (lower.endsWith(".c") || lower.endsWith(".h")) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.id)
+                        val text = runCatching {
+                            resolver.openInputStream(docUri)?.use { input ->
+                                input.bufferedReader(Charsets.UTF_8).readText()
+                            }
+                        }.getOrNull()
+                        if (!text.isNullOrBlank()) {
+                            val slice = text.take(charBudget[0])
+                            acc += child.name to slice
+                            charBudget[0] -= slice.length
+                        }
+                    }
+                }
+            }
+        }
+
+        fun buildCandidate(folderName: String, folderId: String): ScannedLevelCandidate? {
+            val collected = mutableListOf<Pair<String, String>>()
+            val budget = intArrayOf(600_000)
+            collectCSourceFiles(folderId, 0, collected, budget)
+            if (collected.isEmpty()) return null
+            val combined = collected.joinToString("\n") { (fname, body) -> "// FILE: $fname\n$body" }
+            val parsed = importFromText(folderName, combined)
+            val sym = sanitizeSymbolName(folderName, "level_base")
+            val asLevel = if (parsed.level != null) {
+                parsed.copy(
+                    id = newId(),
+                    name = folderName,
+                    symbolName = sym,
+                    type = ProjectType.LEVEL,
+                    level = parsed.level.copy(levelId = "LEVEL_${sym.uppercase()}")
+                )
+            } else {
+                // Ensure folder with geo/vtx C files still becomes a valid base LevelDocument
+                val platforms = parseCCollisionPlatforms(combined).ifEmpty {
+                    listOf(
+                        TerrainPlatform(
+                            name = "$folderName Base",
+                            width = 1200f,
+                            height = 80f,
+                            depth = 1200f,
+                            surface = SurfaceType.GRASS,
+                            colorArgb = SurfaceType.GRASS.defaultColor
+                        )
+                    )
+                }
+                StudioProject(
+                    id = newId(),
+                    name = folderName,
+                    symbolName = sym,
+                    type = ProjectType.LEVEL,
+                    notes = "Imported C source folder '$folderName' (${collected.size} file(s)).",
+                    level = LevelDocument(
+                        levelId = "LEVEL_${sym.uppercase()}",
+                        platforms = platforms,
+                        warps = listOf(WarpNode())
+                    )
+                )
+            }
+            return ScannedLevelCandidate(
+                folderName = folderName,
+                fileCount = collected.size,
+                project = asLevel
+            )
+        }
+
+        val topChildren = listChildren(rootDocId)
+        val topDirs = topChildren.filter { it.isDir && !it.name.startsWith(".") }
+        val candidates = mutableListOf<ScannedLevelCandidate>()
+
+        // If user picked a parent folder containing a single `levels/` folder, unwrap `levels/`
+        val effectiveDirs = if (topDirs.size == 1 && topDirs.first().name.equals("levels", ignoreCase = true) &&
+            topChildren.none { !it.isDir && it.name.lowercase().endsWith(".c") }
+        ) {
+            listChildren(topDirs.first().id).filter { it.isDir && !it.name.startsWith(".") }
+        } else {
+            topDirs
+        }
+
+        effectiveDirs.sortedBy { it.name.lowercase() }.take(40).forEach { dir ->
+            buildCandidate(dir.name, dir.id)?.let { candidates += it }
+        }
+
+        // If no level subfolders contained C files, check if the picked folder itself is a single level C folder
+        if (candidates.isEmpty()) {
+            val fallbackName = rootDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Custom Level" }
+            buildCandidate(fallbackName, rootDocId)?.let { candidates += it }
+        }
+
+        require(candidates.isNotEmpty()) {
+            "No level folders with .c or .h files found in the selected directory."
+        }
+        candidates
     }
 }

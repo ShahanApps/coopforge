@@ -18,7 +18,7 @@ enum class GamepadAction(val badge: String, val description: String) {
     CONFIRM("A", "Play/Pause anim or open action"),
     BACK("B", "Back to Hub or close dialog"),
     PRIMARY_ALT("X", "Upscale (Level) / Onion Skin (Model)"),
-    SECONDARY_ALT("Y", "Vanilla Levels / Reset Camera"),
+    SECONDARY_ALT("Y", "Import Levels / Reset Camera"),
     LEFT_BUMPER("LB", "Undo / Previous screen"),
     RIGHT_BUMPER("RB", "Redo / Next screen"),
     START("START", "Export active project"),

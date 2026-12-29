@@ -276,12 +276,19 @@ private fun shapeLocalFaces(shape: MeshShape, sx: Float, sy: Float, sz: Float): 
     }
 }
 
-private fun shadeColor(base: Color, normal: V3, alphaOverride: Float = 1f): Color {
-    val diff = (normal.dot(LIGHT_DIR) * 0.5f + 0.5f).coerceIn(0.32f, 1.0f)
+private fun shadeColor(
+    base: Color,
+    normal: V3,
+    alphaOverride: Float = 1f,
+    ambientTint: Color? = null
+): Color {
+    val ndotl = normal.dot(LIGHT_DIR)
+    val diff = (ndotl * 0.5f + 0.5f).coerceIn(0.32f, 1.0f)
+    val rim = if (ambientTint != null && ndotl > 0.35f) (ndotl - 0.35f) * 0.28f else 0f
     return Color(
-        red = (base.red * diff).coerceIn(0f, 1f),
-        green = (base.green * diff).coerceIn(0f, 1f),
-        blue = (base.blue * diff).coerceIn(0f, 1f),
+        red = (base.red * diff + (ambientTint?.red ?: 0f) * rim).coerceIn(0f, 1f),
+        green = (base.green * diff + (ambientTint?.green ?: 0f) * rim).coerceIn(0f, 1f),
+        blue = (base.blue * diff + (ambientTint?.blue ?: 0f) * rim).coerceIn(0f, 1f),
         alpha = base.alpha * alphaOverride
     )
 }
@@ -426,12 +433,15 @@ fun LevelViewport3D(
             val cam = OrbitCam(yaw, pitch, distance, autoTarget, size.width, size.height)
             if (showGrid) drawGroundGrid(cam, 2100f, 300f, showAxes)
 
+            val isRender96 = level.upscaleStyleId != "standard"
+            val r96Tint = if (isRender96) Color(level.ambientColorArgb) else null
             val faces = mutableListOf<RenderFace>()
             level.platforms.forEach { p ->
                 val isSel = p.id == selectedPlatformId
                 val base = Color(p.colorArgb)
                 val stroke = when {
                     isSel -> StudioCyan
+                    isRender96 && p.smoothed -> (r96Tint ?: StudioEmerald).copy(alpha = 0.72f)
                     p.smoothed -> StudioEmerald.copy(alpha = 0.78f)
                     else -> Color.Black.copy(alpha = 0.38f)
                 }
@@ -442,7 +452,12 @@ fun LevelViewport3D(
                         faces += RenderFace(
                             pts = proj.map { Offset(it.x, it.y) },
                             depth = proj.map { it.z }.average().toFloat(),
-                            fill = shadeColor(base, n, if (p.surface.name == "WATER") 0.78f else 0.94f),
+                            fill = shadeColor(
+                                base = base,
+                                normal = n,
+                                alphaOverride = if (p.surface.name == "WATER") 0.78f else 0.94f,
+                                ambientTint = if (p.smoothed) r96Tint else null
+                            ),
                             stroke = stroke,
                             strokeWidth = if (isSel) 2.4f else if (p.smoothed) 1.5f else 1f
                         )

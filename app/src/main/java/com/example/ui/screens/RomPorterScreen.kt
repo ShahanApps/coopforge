@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +33,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -42,22 +47,32 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.codec.CoopModSourceSummary
+import com.example.codec.CoopToZ64BuildResult
+import com.example.codec.CoopToZ64Options
 import com.example.codec.ModPackCodec
+import com.example.codec.ModSourceKind
+import com.example.codec.PortDirection
 import com.example.codec.RomPortOptions
+import com.example.codec.VerifiedBaseRom
 import com.example.data.MAX_MOD_PART_BYTES
 import com.example.data.RomPortReport
 import com.example.data.StudioProject
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
+import com.example.ui.theme.StudioCyanContainer
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioRuby
+import com.example.ui.theme.StudioSlate
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 
 @Composable
 fun RomPorterScreen(
+    direction: PortDirection,
+    onDirectionChange: (PortDirection) -> Unit,
     report: RomPortReport?,
     builtProject: StudioProject?,
     options: RomPortOptions,
@@ -70,6 +85,27 @@ fun RomPorterScreen(
     onOpenPreview: () -> Unit,
     onOpenInModMaker: () -> Unit,
     onExportZip: (bundleOuterZip: Boolean) -> Unit,
+    // CoopDX -> .z64 props
+    activeMod: StudioProject?,
+    savedProjects: List<StudioProject>,
+    coopModSource: CoopModSourceSummary?,
+    coopBaseRom: VerifiedBaseRom?,
+    coopOptions: CoopToZ64Options,
+    coopModLoading: Boolean,
+    coopBaseRomVerifying: Boolean,
+    coopBuilding: Boolean,
+    coopBuildProgress: Float,
+    coopBuildStatusText: String,
+    coopErrorMessage: String?,
+    coopBuildResult: CoopToZ64BuildResult?,
+    onSelectCoopProjectSource: (StudioProject, ModSourceKind, String) -> Unit,
+    onPickCoopModZip: () -> Unit,
+    onPickCoopModFolder: () -> Unit,
+    onPickBaseSm64Rom: () -> Unit,
+    onUpdateCoopOptions: (CoopToZ64Options) -> Unit,
+    onBuildCoopToZ64: () -> Unit,
+    onExportCoopToZ64Bundle: () -> Unit,
+    onExportCoopToZ64ReportOnly: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val leftPane: @Composable (Modifier) -> Unit = { mod ->
@@ -312,26 +348,107 @@ fun RomPorterScreen(
         }
     }
 
-    if (isHorizontal) {
-        Row(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Column(modifier = modifier.fillMaxSize()) {
+        // 2-Way Port Direction Header
+        Surface(
+            color = StudioSlate,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, StudioBorder)
         ) {
-            leftPane(Modifier.weight(0.44f).fillMaxHeight())
-            rightPane(Modifier.weight(0.56f).fillMaxHeight())
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.SwapHoriz,
+                    contentDescription = null,
+                    tint = if (direction == PortDirection.COOPDX_TO_Z64) StudioCyan else StudioAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    PortDirection.entries.forEachIndexed { idx, dir ->
+                        val active = direction == dir
+                        SegmentedButton(
+                            selected = active,
+                            onClick = { onDirectionChange(dir) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = PortDirection.entries.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = if (dir == PortDirection.COOPDX_TO_Z64) StudioCyanContainer else StudioAmber.copy(alpha = 0.22f),
+                                activeContentColor = if (dir == PortDirection.COOPDX_TO_Z64) StudioCyan else StudioAmber,
+                                inactiveContainerColor = StudioObsidian,
+                                inactiveContentColor = StudioTextSecondary
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag(
+                                if (dir == PortDirection.ROM_TO_COOPDX) "port_dir_rom_to_coop" else "port_dir_coop_to_z64"
+                            )
+                        ) {
+                            Text(dir.label, maxLines = 1, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                        }
+                    }
+                }
+            }
         }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            leftPane(Modifier.fillMaxWidth())
-            rightPane(Modifier.fillMaxWidth())
+
+        AnimatedContent(
+            targetState = direction,
+            label = "port_direction_switch",
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) { activeDir ->
+            if (activeDir == PortDirection.COOPDX_TO_Z64) {
+                CoopToZ64Panel(
+                    activeMod = activeMod,
+                    savedProjects = savedProjects,
+                    selectedSource = coopModSource,
+                    baseRom = coopBaseRom,
+                    options = coopOptions,
+                    isModLoading = coopModLoading,
+                    isBaseRomVerifying = coopBaseRomVerifying,
+                    isBuilding = coopBuilding,
+                    buildProgress = coopBuildProgress,
+                    buildStatusText = coopBuildStatusText,
+                    errorMessage = coopErrorMessage,
+                    buildResult = coopBuildResult,
+                    isHorizontal = isHorizontal,
+                    onSelectProjectSource = onSelectCoopProjectSource,
+                    onPickModZip = onPickCoopModZip,
+                    onPickModFolder = onPickCoopModFolder,
+                    onPickBaseRom = onPickBaseSm64Rom,
+                    onUpdateOptions = onUpdateCoopOptions,
+                    onBuildRom = onBuildCoopToZ64,
+                    onExportBundle = onExportCoopToZ64Bundle,
+                    onExportReportOnly = onExportCoopToZ64ReportOnly,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                if (isHorizontal) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        leftPane(Modifier.weight(0.44f).fillMaxHeight())
+                        rightPane(Modifier.weight(0.56f).fillMaxHeight())
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        leftPane(Modifier.fillMaxWidth())
+                        rightPane(Modifier.fillMaxWidth())
+                    }
+                }
+            }
         }
     }
 }

@@ -13,19 +13,29 @@ import com.example.ai.GeneratedMovesetPatch
 import com.example.ai.GeneratedTexturePatch
 import com.example.audio.VoiceSynthEngine
 import com.example.codec.AssetUpscaler
+import com.example.codec.CoopModSourceSummary
+import com.example.codec.CoopToZ64BuildResult
+import com.example.codec.CoopToZ64Options
+import com.example.codec.CoopToZ64Porter
 import com.example.codec.LuaScriptConfig
 import com.example.codec.LuaScriptGenerator
 import com.example.codec.ModPackCodec
+import com.example.codec.ModSourceKind
 import com.example.codec.ModTemplateKind
+import com.example.codec.PortDirection
 import com.example.codec.RomPortOptions
+import com.example.codec.ScannedLevelCandidate
 import com.example.codec.Sm64Codecs
 import com.example.codec.Sm64Importer
 import com.example.codec.TextureScriptEngine
+import com.example.codec.VerifiedBaseRom
 import com.example.codec.Z64RomPorter
+import java.io.File
 import com.example.data.ActorDocument
 import com.example.data.AnimationClip
 import com.example.data.CharSelectConfig
 import com.example.data.CoopDxBindableAction
+import com.example.data.EditorSkillLevel
 import com.example.data.GeoNode
 import com.example.data.Keyframe
 import com.example.data.LevelDocument
@@ -47,8 +57,7 @@ import com.example.data.StudioSettings
 import com.example.data.StudioTemplates
 import com.example.data.TerrainPlatform
 import com.example.data.TextureAsset
-import com.example.data.VanillaLevelPreset
-import com.example.data.VanillaLevelPresets
+import com.example.data.UpscaleStyle
 import com.example.data.VoicePreset
 import com.example.data.VoiceSlot
 import com.example.data.WarpNode
@@ -106,8 +115,13 @@ sealed interface GeminiUiState {
 data class PendingExport(
     val fileName: String,
     val mimeType: String,
-    val bytes: ByteArray
-)
+    val bytes: ByteArray? = null,
+    val cacheFilePath: String? = null,
+    val deleteCacheAfterExport: Boolean = false
+) {
+    val sizeBytes: Long
+        get() = bytes?.size?.toLong() ?: cacheFilePath?.let { File(it).length() } ?: 0L
+}
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ProjectRepository(StudioDatabase.getInstance(application).projectDao())
@@ -176,8 +190,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _showImportCDialog = MutableStateFlow(false)
     val showImportCDialog: StateFlow<Boolean> = _showImportCDialog.asStateFlow()
 
-    private val _showVanillaDialog = MutableStateFlow(false)
-    val showVanillaDialog: StateFlow<Boolean> = _showVanillaDialog.asStateFlow()
+    private val _showLevelGroupDialog = MutableStateFlow(false)
+    val showLevelGroupDialog: StateFlow<Boolean> = _showLevelGroupDialog.asStateFlow()
+
+    private val _levelGroupCandidates = MutableStateFlow<List<ScannedLevelCandidate>>(emptyList())
+    val levelGroupCandidates: StateFlow<List<ScannedLevelCandidate>> = _levelGroupCandidates.asStateFlow()
+
+    private val _levelGroupScanning = MutableStateFlow(false)
+    val levelGroupScanning: StateFlow<Boolean> = _levelGroupScanning.asStateFlow()
+
+    private val _levelGroupError = MutableStateFlow<String?>(null)
+    val levelGroupError: StateFlow<String?> = _levelGroupError.asStateFlow()
 
     private val _showUpscaleDialog = MutableStateFlow(false)
     val showUpscaleDialog: StateFlow<Boolean> = _showUpscaleDialog.asStateFlow()
@@ -215,6 +238,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _romBuiltProject = MutableStateFlow<StudioProject?>(null)
     val romBuiltProject: StateFlow<StudioProject?> = _romBuiltProject.asStateFlow()
 
+    // 2-Way Port Direction & CoopDX -> .z64 state
+    private val _portDirection = MutableStateFlow(PortDirection.ROM_TO_COOPDX)
+    val portDirection: StateFlow<PortDirection> = _portDirection.asStateFlow()
+
+    private val _coopBaseRom = MutableStateFlow<VerifiedBaseRom?>(null)
+    val coopBaseRom: StateFlow<VerifiedBaseRom?> = _coopBaseRom.asStateFlow()
+
+    private val _coopBaseRomVerifying = MutableStateFlow(false)
+    val coopBaseRomVerifying: StateFlow<Boolean> = _coopBaseRomVerifying.asStateFlow()
+
+    private val _coopModSource = MutableStateFlow<CoopModSourceSummary?>(null)
+    val coopModSource: StateFlow<CoopModSourceSummary?> = _coopModSource.asStateFlow()
+
+    private val _coopModLoading = MutableStateFlow(false)
+    val coopModLoading: StateFlow<Boolean> = _coopModLoading.asStateFlow()
+
+    private val _coopToZ64Options = MutableStateFlow(CoopToZ64Options())
+    val coopToZ64Options: StateFlow<CoopToZ64Options> = _coopToZ64Options.asStateFlow()
+
+    private val _coopToZ64Building = MutableStateFlow(false)
+    val coopToZ64Building: StateFlow<Boolean> = _coopToZ64Building.asStateFlow()
+
+    private val _coopToZ64Progress = MutableStateFlow(0f)
+    val coopToZ64Progress: StateFlow<Float> = _coopToZ64Progress.asStateFlow()
+
+    private val _coopToZ64StatusText = MutableStateFlow("")
+    val coopToZ64StatusText: StateFlow<String> = _coopToZ64StatusText.asStateFlow()
+
+    private val _coopToZ64Error = MutableStateFlow<String?>(null)
+    val coopToZ64Error: StateFlow<String?> = _coopToZ64Error.asStateFlow()
+
+    private val _coopToZ64Result = MutableStateFlow<CoopToZ64BuildResult?>(null)
+    val coopToZ64Result: StateFlow<CoopToZ64BuildResult?> = _coopToZ64Result.asStateFlow()
+
     private val _previewProject = MutableStateFlow<StudioProject?>(null)
     val previewProject: StateFlow<StudioProject?> = _previewProject.asStateFlow()
     private var previewReturnDest: StudioDestination = StudioDestination.MOD_MAKER
@@ -250,7 +307,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setExportTarget(project: StudioProject?) { _exportTarget.value = project }
     fun setShowApkGuide(show: Boolean) { _showApkGuide.value = show }
     fun setShowImportCDialog(show: Boolean) { _showImportCDialog.value = show }
-    fun setShowVanillaDialog(show: Boolean) { _showVanillaDialog.value = show }
+    fun setShowLevelGroupDialog(show: Boolean) {
+        _showLevelGroupDialog.value = show
+        if (!show) _levelGroupError.value = null
+    }
     fun setShowUpscaleDialog(show: Boolean) { _showUpscaleDialog.value = show }
     fun setShowGeminiSheet(show: Boolean) {
         _showGeminiSheet.value = show
@@ -410,27 +470,55 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateLevel { l -> l.copy(noSmoothZones = l.noSmoothZones.filterNot { it.id == id }) }
     }
 
-    fun importVanillaLevel(preset: VanillaLevelPreset) {
-        val project = VanillaLevelPresets.toStudioProject(preset)
+    fun scanLevelGroupFolder(treeUri: android.net.Uri) {
         viewModelScope.launch {
-            repository.save(project)
-            openProject(project)
-            _showVanillaDialog.value = false
-            _snackbarMessage.value = "Imported ${preset.name} (Vanilla)"
+            _levelGroupScanning.value = true
+            _levelGroupError.value = null
+            val res = withContext(Dispatchers.IO) {
+                Sm64Importer.scanLevelGroupFolder(getApplication(), treeUri)
+            }
+            _levelGroupScanning.value = false
+            res.onSuccess { list ->
+                _levelGroupCandidates.value = list
+                _snackbarMessage.value = "Found ${list.size} C-source level folder(s)"
+            }.onFailure { err ->
+                _levelGroupCandidates.value = emptyList()
+                _levelGroupError.value = err.localizedMessage ?: "No level C-source folders found."
+            }
         }
     }
 
-    fun runLevelUpscale(scaleFactor: Int, enhanceStrength: Float, smoothStrength: Float) {
+    fun importLevelGroup(selectedProjects: List<StudioProject>) {
+        if (selectedProjects.isEmpty()) return
+        viewModelScope.launch {
+            selectedProjects.forEach { repository.save(it) }
+            val first = selectedProjects.first()
+            openProject(first)
+            _showLevelGroupDialog.value = false
+            _snackbarMessage.value = "Imported ${selectedProjects.size} base level(s)"
+        }
+    }
+
+    fun runLevelUpscale(
+        scaleFactor: Int,
+        enhanceStrength: Float,
+        smoothStrength: Float,
+        style: UpscaleStyle = UpscaleStyle.STANDARD,
+        addMidPolyTrim: Boolean = style != UpscaleStyle.STANDARD
+    ) {
         val current = _activeProject.value?.level ?: return
         val res = AssetUpscaler.upscaleLevel(
             level = current,
             scaleFactor = scaleFactor,
             enhanceStrength = enhanceStrength,
-            smoothStrength = smoothStrength
+            smoothStrength = smoothStrength,
+            style = style,
+            addMidPolyTrim = addMidPolyTrim
         )
         updateLevel { res.level }
         _showUpscaleDialog.value = false
-        _snackbarMessage.value = "Upscaled ${scaleFactor}× · ${res.enhancedSurfaces} enhanced · ${res.smoothedPlatforms} smoothed · ${res.protectedPlatforms} kept sharp"
+        val trimMsg = if (res.addedTrimCount > 0) " · +${res.addedTrimCount} SGI bevels" else ""
+        _snackbarMessage.value = "${style.badge} ${scaleFactor}× · ${res.enhancedSurfaces} enhanced · ${res.smoothedPlatforms} smoothed · ${res.protectedPlatforms} kept sharp$trimMsg"
     }
 
     // ---------- Actor & Geo mutations ----------
@@ -674,18 +762,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun reportExportResult(success: Boolean, fileName: String, byteCount: Int) {
+    fun reportExportResult(success: Boolean, fileName: String, byteCount: Long) {
+        val finished = _pendingExport.value
+        if (finished?.deleteCacheAfterExport == true && finished.cacheFilePath != null) {
+            runCatching { File(finished.cacheFilePath).delete() }
+        }
         _pendingExport.value = null
         _exportTarget.value = null
         val next = exportQueue.removeFirstOrNull()
         if (success) {
             if (next != null) {
-                _snackbarMessage.value = "Saved $fileName — next part: ${next.fileName}"
+                _snackbarMessage.value = "Saved $fileName — next: ${next.fileName}"
                 _pendingExport.value = next
             } else {
-                _snackbarMessage.value = "Exported $fileName (${ModPackCodec.formatBytes(byteCount.toLong())})"
+                _snackbarMessage.value = "Exported $fileName (${ModPackCodec.formatBytes(byteCount)})"
             }
         } else {
+            exportQueue.forEach { queued ->
+                if (queued.deleteCacheAfterExport && queued.cacheFilePath != null) {
+                    runCatching { File(queued.cacheFilePath).delete() }
+                }
+            }
             exportQueue.clear()
             _snackbarMessage.value = "Export cancelled or failed."
         }
@@ -744,6 +841,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setShowAxes(show: Boolean) {
         viewModelScope.launch { preferences.setShowAxes(show) }
+    }
+
+    fun setEditorSkillLevel(level: EditorSkillLevel) {
+        viewModelScope.launch {
+            preferences.setEditorSkillLevel(level)
+            _snackbarMessage.value = "Editor mode set to ${level.label}"
+        }
     }
 
     fun setTouchPadEnabled(enabled: Boolean) {
@@ -955,6 +1059,168 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeMod.value = built
         _activeProject.value = built
         _destination.value = StudioDestination.MOD_MAKER
+    }
+
+    // ---------- CoopDX Mod -> .z64 ROM Porter ----------
+    fun setPortDirection(direction: PortDirection) {
+        _portDirection.value = direction
+        if (direction == PortDirection.COOPDX_TO_Z64 && _coopModSource.value == null) {
+            _activeMod.value?.let { selectCoopModProject(it, ModSourceKind.ACTIVE_MOD_MAKER, "Active Mod Maker") }
+        }
+    }
+
+    fun updateCoopToZ64Options(options: CoopToZ64Options) {
+        _coopToZ64Options.value = options
+    }
+
+    fun selectCoopModProject(project: StudioProject, kind: ModSourceKind, label: String) {
+        viewModelScope.launch {
+            _coopModLoading.value = true
+            _coopToZ64Error.value = null
+            _coopToZ64Result.value = null
+            val summary = withContext(Dispatchers.Default) {
+                CoopToZ64Porter.inspectModSource(project, kind, label)
+            }
+            _coopModSource.value = summary
+            val currentOpts = _coopToZ64Options.value
+            if (currentOpts.customHeaderTitle.isBlank()) {
+                _coopToZ64Options.value = currentOpts.copy(
+                    customHeaderTitle = summary.displayName.uppercase().replace(Regex("[^A-Z0-9 ]"), "").trim().take(20)
+                )
+            }
+            _coopModLoading.value = false
+        }
+    }
+
+    fun importCoopModZipForZ64(fileName: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            _coopModLoading.value = true
+            _coopToZ64Error.value = null
+            _coopToZ64Result.value = null
+            val res = withContext(Dispatchers.Default) {
+                ModPackCodec.importModZip(fileName, bytes)
+            }
+            _coopModLoading.value = false
+            res.onSuccess { proj ->
+                selectCoopModProject(proj, ModSourceKind.EXTERNAL_ZIP, fileName)
+                _snackbarMessage.value = "Loaded mod ZIP '$fileName'"
+            }.onFailure { err ->
+                _coopToZ64Error.value = err.localizedMessage ?: "Could not read CoopDX mod ZIP."
+            }
+        }
+    }
+
+    fun importCoopModFolderForZ64(treeUri: android.net.Uri) {
+        viewModelScope.launch {
+            _coopModLoading.value = true
+            _coopToZ64Error.value = null
+            _coopToZ64Result.value = null
+            val res = withContext(Dispatchers.Default) {
+                ModPackCodec.importModFolder(getApplication(), treeUri)
+            }
+            _coopModLoading.value = false
+            res.onSuccess { proj ->
+                selectCoopModProject(proj, ModSourceKind.EXTERNAL_FOLDER, proj.name)
+                _snackbarMessage.value = "Loaded mod folder '${proj.name}'"
+            }.onFailure { err ->
+                _coopToZ64Error.value = err.localizedMessage ?: "Could not read CoopDX mod folder."
+            }
+        }
+    }
+
+    fun verifyBaseSm64RomUri(uri: android.net.Uri, fileName: String, sizeBytes: Long) {
+        viewModelScope.launch {
+            _coopBaseRomVerifying.value = true
+            _coopToZ64Error.value = null
+            _coopToZ64Result.value = null
+            val res = withContext(Dispatchers.IO) {
+                CoopToZ64Porter.verifyBaseRomFromUri(getApplication(), uri, fileName, sizeBytes)
+            }
+            _coopBaseRomVerifying.value = false
+            res.onSuccess { verified ->
+                _coopBaseRom.value = verified
+                if (verified.isValidSm64) {
+                    _snackbarMessage.value = "Verified SM64 base ROM (${verified.romFormat.uppercase()} · ${verified.region})"
+                } else {
+                    _coopToZ64Error.value = verified.validationMessage
+                }
+            }.onFailure { err ->
+                _coopBaseRom.value = null
+                _coopToZ64Error.value = err.localizedMessage ?: "Failed to inspect base SM64 ROM."
+            }
+        }
+    }
+
+    fun buildCoopToZ64Rom() {
+        val base = _coopBaseRom.value
+        val src = _coopModSource.value
+        if (base == null || !base.isValidSm64) {
+            _coopToZ64Error.value = "Please select and verify your own Super Mario 64 base ROM first."
+            return
+        }
+        if (src == null) {
+            _coopToZ64Error.value = "Please select a CoopDX mod source first."
+            return
+        }
+        viewModelScope.launch {
+            _coopToZ64Building.value = true
+            _coopToZ64Progress.value = 0.05f
+            _coopToZ64StatusText.value = "Starting .z64 build..."
+            _coopToZ64Error.value = null
+            val opts = _coopToZ64Options.value
+            val res = withContext(Dispatchers.IO) {
+                CoopToZ64Porter.buildPatchedZ64(
+                    context = getApplication(),
+                    baseRom = base,
+                    source = src,
+                    options = opts,
+                    onProgress = { pct, status ->
+                        _coopToZ64Progress.value = pct
+                        _coopToZ64StatusText.value = status
+                    }
+                )
+            }
+            _coopToZ64Building.value = false
+            res.onSuccess { built ->
+                _coopToZ64Result.value = built
+                _snackbarMessage.value = "Built ${built.outputFileName} (CRC ${built.newCrc1Hex}/${built.newCrc2Hex})"
+            }.onFailure { err ->
+                _coopToZ64Error.value = err.localizedMessage ?: "Failed to build patched .z64 ROM."
+            }
+        }
+    }
+
+    fun exportCoopToZ64Bundle() {
+        val built = _coopToZ64Result.value ?: return
+        val cacheFile = File(built.outputCacheFilePath)
+        if (!cacheFile.exists()) {
+            _coopToZ64Error.value = "Temporary .z64 file expired; please tap Build Patched .z64 again."
+            return
+        }
+        exportQueue.clear()
+        exportQueue.addLast(
+            PendingExport(
+                fileName = built.reportFileName,
+                mimeType = "text/plain",
+                bytes = built.reportText.toByteArray(Charsets.UTF_8)
+            )
+        )
+        _pendingExport.value = PendingExport(
+            fileName = built.outputFileName,
+            mimeType = "application/octet-stream",
+            cacheFilePath = built.outputCacheFilePath,
+            deleteCacheAfterExport = false // Keep cached copy so user can re-export if needed until next build
+        )
+    }
+
+    fun exportCoopToZ64ReportOnly() {
+        val built = _coopToZ64Result.value ?: return
+        exportQueue.clear()
+        _pendingExport.value = PendingExport(
+            fileName = built.reportFileName,
+            mimeType = "text/plain",
+            bytes = built.reportText.toByteArray(Charsets.UTF_8)
+        )
     }
 
     fun openPreviewForProject(project: StudioProject, returnTo: StudioDestination) {

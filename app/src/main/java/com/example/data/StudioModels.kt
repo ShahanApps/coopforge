@@ -223,6 +223,60 @@ data class WarpNode(
     val checkpoint: Boolean = false
 )
 
+enum class UpscaleStyle(
+    val id: String,
+    val label: String,
+    val badge: String,
+    val summary: String,
+    val skyboxId: String,
+    val ambientArgb: Long
+) {
+    STANDARD(
+        id = "standard",
+        label = "Standard 2-Stage",
+        badge = "2-STAGE",
+        summary = "Balanced texture contrast boost and rough-edge bevel smoothing.",
+        skyboxId = "",
+        ambientArgb = 0L
+    ),
+    RENDER96_FIRST_LEVELS(
+        id = "r96_first_levels",
+        label = "Render96 · First Levels",
+        badge = "R96 SGI",
+        summary = "Lush 1996 SGI promo diorama greens, warm stone bevels & crisp daylight (BOB/WF/JRB).",
+        skyboxId = "BACKGROUND_ABOVE_CLOUDS",
+        ambientArgb = 0xFF38BDF8L
+    ),
+    RENDER96_YOSI_WING_CAP(
+        id = "r96_yosi_wing",
+        label = "Render96 · Wing Cap (Yosi)",
+        badge = "YOSI WC",
+        summary = "The Yosi Update teased golden sky tower light, crisp clouds & warm SGI highlights.",
+        skyboxId = "BACKGROUND_BELOW_CLOUDS",
+        ambientArgb = 0xFFFBBF24L
+    ),
+    RENDER96_YOSI_METAL_CAP(
+        id = "r96_yosi_metal",
+        label = "Render96 · Metal Cap (Yosi)",
+        badge = "YOSI MC",
+        summary = "The Yosi Update metallic cavern speculars, deep slate & emerald mineral bounce.",
+        skyboxId = "BACKGROUND_GREEN_SKY",
+        ambientArgb = 0xFF34D399L
+    ),
+    RENDER96_YOSI_VANISH_CAP(
+        id = "r96_yosi_vanish",
+        label = "Render96 · Vanish Cap (Yosi)",
+        badge = "YOSI VC",
+        summary = "The Yosi Update crystal moat sapphire glow, prism trims & deep shadow contrast.",
+        skyboxId = "BACKGROUND_PURPLE_SKY",
+        ambientArgb = 0xFFA78BFAL
+    );
+
+    companion object {
+        fun fromId(id: String?): UpscaleStyle = entries.firstOrNull { it.id == id } ?: STANDARD
+    }
+}
+
 data class LevelDocument(
     val levelId: String = "LEVEL_CUSTOM_01",
     val areaId: Int = 1,
@@ -237,7 +291,8 @@ data class LevelDocument(
     val noSmoothZones: List<NoSmoothZone> = emptyList(),
     val upscaleFactor: Int = 1,
     val textureEnhanceStrength: Float = 0f,
-    val edgeSmoothStrength: Float = 0f
+    val edgeSmoothStrength: Float = 0f,
+    val upscaleStyleId: String = UpscaleStyle.STANDARD.id
 )
 
 data class GeoNode(
@@ -660,6 +715,7 @@ object StudioJson {
         put("upscaleFactor", d.upscaleFactor)
         put("textureEnhanceStrength", d.textureEnhanceStrength.toDouble())
         put("edgeSmoothStrength", d.edgeSmoothStrength.toDouble())
+        put("upscaleStyleId", d.upscaleStyleId)
     }
 
     fun decodeLevel(o: JSONObject): LevelDocument {
@@ -758,7 +814,8 @@ object StudioJson {
             noSmoothZones = zones,
             upscaleFactor = o.optInt("upscaleFactor", 1).coerceIn(1, 4),
             textureEnhanceStrength = o.optDouble("textureEnhanceStrength", 0.0).toFloat(),
-            edgeSmoothStrength = o.optDouble("edgeSmoothStrength", 0.0).toFloat()
+            edgeSmoothStrength = o.optDouble("edgeSmoothStrength", 0.0).toFloat(),
+            upscaleStyleId = o.optString("upscaleStyleId", UpscaleStyle.STANDARD.id)
         )
     }
 

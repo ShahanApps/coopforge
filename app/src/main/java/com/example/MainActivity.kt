@@ -65,6 +65,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -74,6 +75,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ai.configureAppCheck
 import com.example.data.ProjectType
 import com.example.input.GamepadAction
@@ -90,6 +95,7 @@ import com.example.ui.screens.GeminiAssistantDialog
 import com.example.ui.screens.HubScreen
 import com.example.ui.screens.ImportCSourceDialog
 import com.example.ui.screens.LevelEditorScreen
+import com.example.ui.screens.LevelGroupImportDialog
 import com.example.ui.screens.ModMakerScreen
 import com.example.ui.screens.NewProjectDialog
 import com.example.ui.screens.RomPorterScreen
@@ -97,7 +103,6 @@ import com.example.ui.screens.ScriptGeneratorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarterGuideScreen
 import com.example.ui.screens.UpscaleLevelDialog
-import com.example.ui.screens.VanillaLevelsDialog
 import com.example.ui.theme.CoopForgeTheme
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCyan
@@ -177,7 +182,10 @@ fun CoopForgeApp(
     val showGeminiSheet by viewModel.showGeminiSheet.collectAsStateWithLifecycle()
     val preferredGeminiMode by viewModel.preferredGeminiMode.collectAsStateWithLifecycle()
     val showImportCDialog by viewModel.showImportCDialog.collectAsStateWithLifecycle()
-    val showVanillaDialog by viewModel.showVanillaDialog.collectAsStateWithLifecycle()
+    val showLevelGroupDialog by viewModel.showLevelGroupDialog.collectAsStateWithLifecycle()
+    val levelGroupCandidates by viewModel.levelGroupCandidates.collectAsStateWithLifecycle()
+    val levelGroupScanning by viewModel.levelGroupScanning.collectAsStateWithLifecycle()
+    val levelGroupError by viewModel.levelGroupError.collectAsStateWithLifecycle()
     val showUpscaleDialog by viewModel.showUpscaleDialog.collectAsStateWithLifecycle()
     val geminiState by viewModel.geminiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -189,6 +197,17 @@ fun CoopForgeApp(
     val romPortScanning by viewModel.romPortScanning.collectAsStateWithLifecycle()
     val romPortError by viewModel.romPortError.collectAsStateWithLifecycle()
     val romBuiltProject by viewModel.romBuiltProject.collectAsStateWithLifecycle()
+    val portDirection by viewModel.portDirection.collectAsStateWithLifecycle()
+    val coopBaseRom by viewModel.coopBaseRom.collectAsStateWithLifecycle()
+    val coopBaseRomVerifying by viewModel.coopBaseRomVerifying.collectAsStateWithLifecycle()
+    val coopModSource by viewModel.coopModSource.collectAsStateWithLifecycle()
+    val coopModLoading by viewModel.coopModLoading.collectAsStateWithLifecycle()
+    val coopToZ64Options by viewModel.coopToZ64Options.collectAsStateWithLifecycle()
+    val coopToZ64Building by viewModel.coopToZ64Building.collectAsStateWithLifecycle()
+    val coopToZ64Progress by viewModel.coopToZ64Progress.collectAsStateWithLifecycle()
+    val coopToZ64StatusText by viewModel.coopToZ64StatusText.collectAsStateWithLifecycle()
+    val coopToZ64Error by viewModel.coopToZ64Error.collectAsStateWithLifecycle()
+    val coopToZ64Result by viewModel.coopToZ64Result.collectAsStateWithLifecycle()
     val previewProject by viewModel.previewProject.collectAsStateWithLifecycle()
     val scriptDraftConfig by viewModel.scriptDraftConfig.collectAsStateWithLifecycle()
     val scriptDraftCode by viewModel.scriptDraftCode.collectAsStateWithLifecycle()
@@ -196,6 +215,7 @@ fun CoopForgeApp(
     val scriptGeminiError by viewModel.scriptGeminiError.collectAsStateWithLifecycle()
     val scriptGeminiSummary by viewModel.scriptGeminiSummary.collectAsStateWithLifecycle()
     val gamepadState by LocalGamepadState.current.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(gamepadController) {
         gamepadController?.actions?.collect { action ->
@@ -206,7 +226,7 @@ fun CoopForgeApp(
             }
             val anyDialogOpen = viewModel.showNewDialog.value ||
                 viewModel.showImportCDialog.value ||
-                viewModel.showVanillaDialog.value ||
+                viewModel.showLevelGroupDialog.value ||
                 viewModel.showUpscaleDialog.value ||
                 viewModel.showApkGuide.value ||
                 viewModel.showGeminiSheet.value ||
@@ -216,7 +236,7 @@ fun CoopForgeApp(
                 GamepadAction.BACK -> {
                     when {
                         viewModel.showUpscaleDialog.value -> viewModel.setShowUpscaleDialog(false)
-                        viewModel.showVanillaDialog.value -> viewModel.setShowVanillaDialog(false)
+                        viewModel.showLevelGroupDialog.value -> viewModel.setShowLevelGroupDialog(false)
                         viewModel.showImportCDialog.value -> viewModel.setShowImportCDialog(false)
                         viewModel.showNewDialog.value -> viewModel.setShowNewDialog(false)
                         viewModel.showApkGuide.value -> viewModel.setShowApkGuide(false)
@@ -246,7 +266,7 @@ fun CoopForgeApp(
                 }
                 GamepadAction.SECONDARY_ALT -> {
                     if (curDest == StudioDestination.HUB || curProj?.type == ProjectType.LEVEL) {
-                        viewModel.setShowVanillaDialog(true)
+                        viewModel.setShowLevelGroupDialog(true)
                     } else {
                         gamepadController.triggerResetCameraFromUi()
                     }
@@ -327,17 +347,41 @@ fun CoopForgeApp(
         viewModel.clearVoiceImportSlot()
     }
 
-    // SAF Export launcher
+    // SAF Export launcher (supports both in-memory bytes and chunked large-ROM cache files)
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
         val payload = pendingExport
         if (uri != null && payload != null) {
-            val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(payload.bytes) }
-                true
-            }.getOrDefault(false)
-            viewModel.reportExportResult(ok, payload.fileName, payload.bytes.size)
+            scope.launch {
+                val writtenBytes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            val directBytes = payload.bytes
+                            val path = payload.cacheFilePath
+                            if (directBytes != null) {
+                                out.write(directBytes)
+                                directBytes.size.toLong()
+                            } else if (path != null) {
+                                File(path).inputStream().buffered(64 * 1024).use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        total += n.toLong()
+                                    }
+                                    total
+                                }
+                            } else {
+                                -1L
+                            }
+                        } ?: -1L
+                    }.getOrDefault(-1L)
+                }
+                viewModel.reportExportResult(writtenBytes >= 0L, payload.fileName, writtenBytes.coerceAtLeast(0L))
+            }
         } else {
             viewModel.clearPendingExport()
         }
@@ -359,13 +403,43 @@ fun CoopForgeApp(
         if (uri != null) viewModel.importModFolderUri(uri)
     }
 
-    // SAF .z64 / .v64 / .n64 ROM Picker launcher
+    // SAF Level Group Folder Import launcher (zero-permission Document Tree of level C subfolders)
+    val levelGroupFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) viewModel.scanLevelGroupFolder(uri)
+    }
+
+    // SAF .z64 / .v64 / .n64 ROM Picker launcher (ROM -> CoopDX)
     val romPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             val fileName = resolveDisplayName(context, uri) ?: "romhack.z64"
             val sizeBytes = resolveFileSize(context, uri)
             viewModel.inspectRomUri(uri, fileName, sizeBytes)
         }
+    }
+
+    // SAF Base SM64 ROM Picker launcher (CoopDX -> .z64)
+    val baseSm64RomLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri) ?: "sm64_base.z64"
+            val sizeBytes = resolveFileSize(context, uri)
+            viewModel.verifyBaseSm64RomUri(uri, fileName, sizeBytes)
+        }
+    }
+
+    // SAF CoopDX Mod ZIP Picker (CoopDX -> .z64)
+    val coopModZipForZ64Launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri) ?: "mod.zip"
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) viewModel.importCoopModZipForZ64(fileName, bytes)
+        }
+    }
+
+    // SAF CoopDX Mod Folder Picker (CoopDX -> .z64)
+    val coopModFolderForZ64Launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) viewModel.importCoopModFolderForZ64(uri)
     }
 
     LaunchedEffect(pendingExport) {
@@ -638,7 +712,7 @@ fun CoopForgeApp(
                             onNewProject = { viewModel.setShowNewDialog(true) },
                             onImportFile = { importLauncher.launch(arrayOf("*/*")) },
                             onPasteCSource = { viewModel.setShowImportCDialog(true) },
-                            onImportVanilla = { viewModel.setShowVanillaDialog(true) },
+                            onImportLevelFolder = { viewModel.setShowLevelGroupDialog(true) },
                             onExportProject = { viewModel.setExportTarget(it) },
                             onOpenProject = viewModel::openProject,
                             onDuplicateProject = viewModel::duplicateProject,
@@ -691,6 +765,8 @@ fun CoopForgeApp(
                             onCopiedNotice = { viewModel.showSnackbar("Copied Lua script to clipboard") }
                         )
                         StudioDestination.ROM_PORTER -> RomPorterScreen(
+                            direction = portDirection,
+                            onDirectionChange = viewModel::setPortDirection,
                             report = romPortReport,
                             builtProject = romBuiltProject,
                             options = romPortOptions,
@@ -706,7 +782,27 @@ fun CoopForgeApp(
                             onOpenInModMaker = viewModel::openRomPortInModMaker,
                             onExportZip = { outer ->
                                 romBuiltProject?.let { viewModel.exportModArtifacts(it, outer) }
-                            }
+                            },
+                            activeMod = activeMod,
+                            savedProjects = projects,
+                            coopModSource = coopModSource,
+                            coopBaseRom = coopBaseRom,
+                            coopOptions = coopToZ64Options,
+                            coopModLoading = coopModLoading,
+                            coopBaseRomVerifying = coopBaseRomVerifying,
+                            coopBuilding = coopToZ64Building,
+                            coopBuildProgress = coopToZ64Progress,
+                            coopBuildStatusText = coopToZ64StatusText,
+                            coopErrorMessage = coopToZ64Error,
+                            coopBuildResult = coopToZ64Result,
+                            onSelectCoopProjectSource = viewModel::selectCoopModProject,
+                            onPickCoopModZip = { coopModZipForZ64Launcher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                            onPickCoopModFolder = { coopModFolderForZ64Launcher.launch(null) },
+                            onPickBaseSm64Rom = { baseSm64RomLauncher.launch(arrayOf("*/*")) },
+                            onUpdateCoopOptions = viewModel::updateCoopToZ64Options,
+                            onBuildCoopToZ64 = viewModel::buildCoopToZ64Rom,
+                            onExportCoopToZ64Bundle = viewModel::exportCoopToZ64Bundle,
+                            onExportCoopToZ64ReportOnly = viewModel::exportCoopToZ64ReportOnly
                         )
                         StudioDestination.COOP_PREVIEW -> {
                             val target = previewProject ?: activeMod ?: activeProject
@@ -734,6 +830,8 @@ fun CoopForgeApp(
                                     showGrid = settings.showViewportGrid,
                                     showAxes = settings.showViewportAxes,
                                     isExpanded = isHorizontal,
+                                    skillLevel = settings.skillLevel,
+                                    onChangeSkillLevel = viewModel::setEditorSkillLevel,
                                     onSelectObject = viewModel::selectObject,
                                     onSelectPlatform = viewModel::selectPlatform,
                                     onAddObject = viewModel::addLevelObject,
@@ -747,7 +845,7 @@ fun CoopForgeApp(
                                     onAddNoSmoothZone = viewModel::addNoSmoothZone,
                                     onUpdateNoSmoothZone = viewModel::updateNoSmoothZone,
                                     onDeleteNoSmoothZone = viewModel::deleteNoSmoothZone,
-                                    onOpenVanillaImport = { viewModel.setShowVanillaDialog(true) },
+                                    onOpenLevelFolderImport = { viewModel.setShowLevelGroupDialog(true) },
                                     onOpenUpscale = { viewModel.setShowUpscaleDialog(true) },
                                     onUpdateLevel = viewModel::updateLevel
                                 )
@@ -763,6 +861,8 @@ fun CoopForgeApp(
                                     showGrid = settings.showViewportGrid,
                                     showAxes = settings.showViewportAxes,
                                     isExpanded = isHorizontal,
+                                    skillLevel = settings.skillLevel,
+                                    onChangeSkillLevel = viewModel::setEditorSkillLevel,
                                     onSelectNode = viewModel::selectNode,
                                     onAddNode = viewModel::addGeoNode,
                                     onUpdateNode = viewModel::updateGeoNode,
@@ -825,6 +925,7 @@ fun CoopForgeApp(
                             onSetCompactHdPack = viewModel::setCompactHdPack,
                             onSetShowGrid = viewModel::setShowGrid,
                             onSetShowAxes = viewModel::setShowAxes,
+                            onSetSkillLevel = viewModel::setEditorSkillLevel,
                             onSetTouchPadEnabled = viewModel::setTouchPadEnabled,
                             onSetTouchPadScale = viewModel::setTouchPadScale,
                             onSetTouchPadOpacity = viewModel::setTouchPadOpacity,
@@ -855,13 +956,17 @@ fun CoopForgeApp(
             )
         }
 
-        if (showVanillaDialog) {
-            VanillaLevelsDialog(
+        if (showLevelGroupDialog) {
+            LevelGroupImportDialog(
+                candidates = levelGroupCandidates,
+                isScanning = levelGroupScanning,
+                errorMessage = levelGroupError,
                 isHorizontal = isHorizontal,
-                onDismiss = { viewModel.setShowVanillaDialog(false) },
-                onImportPreset = viewModel::importVanillaLevel,
+                onDismiss = { viewModel.setShowLevelGroupDialog(false) },
+                onPickFolder = { levelGroupFolderLauncher.launch(null) },
+                onImportSelected = viewModel::importLevelGroup,
                 onOpenCSourceImport = {
-                    viewModel.setShowVanillaDialog(false)
+                    viewModel.setShowLevelGroupDialog(false)
                     viewModel.setShowImportCDialog(true)
                 }
             )
@@ -877,7 +982,9 @@ fun CoopForgeApp(
                     onAddNoSmoothZone = viewModel::addNoSmoothZone,
                     onUpdateNoSmoothZone = viewModel::updateNoSmoothZone,
                     onDeleteNoSmoothZone = viewModel::deleteNoSmoothZone,
-                    onRunUpscale = viewModel::runLevelUpscale
+                    onRunUpscale = { scale, enhance, smooth, style, trim ->
+                        viewModel.runLevelUpscale(scale, enhance, smooth, style, trim)
+                    }
                 )
             }
         }
