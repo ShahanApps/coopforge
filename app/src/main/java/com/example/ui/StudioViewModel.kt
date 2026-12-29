@@ -126,7 +126,7 @@ data class PendingExport(
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ProjectRepository(StudioDatabase.getInstance(application).projectDao())
     private val preferences = StudioPreferences(application)
-    private val geminiRepo = GeminiModdingRepository()
+    private val geminiRepo = GeminiModdingRepository(application.applicationContext)
 
     val projects: StateFlow<List<StudioProject>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

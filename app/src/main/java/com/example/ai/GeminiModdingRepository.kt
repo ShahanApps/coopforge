@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.codec.Sm64CoopDxLuaDocs
 import com.example.data.AnimationClip
@@ -73,7 +74,18 @@ data class GeneratedLuaScriptPatch(
     val luaCode: String
 )
 
-class GeminiModdingRepository {
+class GeminiModdingRepository(private val appContext: Context? = null) {
+    private fun resolveFirebaseAi() = if (appContext != null) {
+        val app = ensureFirebaseInitialized(appContext)
+            ?: throw IllegalStateException(
+                "Firebase configuration is missing from this APK build (google-services.json resources not found). " +
+                    "Rebuild and reinstall the updated APK from AI Studio to use Gemini."
+            )
+        configureAppCheck(appContext, null)
+        Firebase.ai(app = app)
+    } else {
+        Firebase.ai
+    }
     private val systemText = content {
         text(
             "You are an expert sm64coopdx modding engineer. Keep responses concise, accurate, " +
@@ -143,7 +155,7 @@ class GeminiModdingRepository {
     )
 
     private fun chatModel(name: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
+        resolveFirebaseAi().generativeModel(
             modelName = name,
             systemInstruction = systemText,
             generationConfig = generationConfig {
@@ -152,7 +164,7 @@ class GeminiModdingRepository {
         )
 
     private fun jsonModel(name: String, level: ThinkingLevel, schema: Schema): GenerativeModel =
-        Firebase.ai.generativeModel(
+        resolveFirebaseAi().generativeModel(
             modelName = name,
             systemInstruction = systemText,
             generationConfig = generationConfig {
